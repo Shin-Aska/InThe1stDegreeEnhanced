@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Compiled only into test-story-player, in the player's translation unit.
 // Exercise the real SDL event handler and both renderers' coordinate mapping.
+#include "save_stage.hpp"
 #include "story_routes.hpp"
+#include <fstream>
 
 namespace {
 struct StoryDriver {
@@ -14,6 +16,57 @@ struct StoryDriver {
     void require(bool ok, std::string why)
     {
         if (!ok) throw std::runtime_error(why + " [" + player.status_ + "]");
+    }
+
+    static void check_view_settings(const fs::path& directory)
+    {
+        using enum cue::VideoMode;
+        const storage::SaveStage scratch(directory / "view-test");
+        const auto file = scratch.directory / "save";
+        {
+            Player first({}, file);
+            StoryDriver ui{first, directory, false};
+            ui.require(first.settings_.video == ai && first.video_filter_.denoise &&
+                       first.video_filter_.mode() == soft && first.video_filter_.ai_unavailable(),
+                       "First launch should request AI with denoising and fall back on the dummy driver");
+            ui.require(!fs::exists(file), "Fallback changed the preference on disk");
+            ui.key(SDLK_V, SDL_KMOD_ALT);
+            ui.key(SDLK_END);
+            ui.key(SDLK_RETURN);
+            const auto saved = cue::ViewSettings::load(file);
+            ui.require(saved.video == ai && !saved.denoise, "Denoise saved the fallback instead of AI");
+            first.action(Action::soft);
+            ui.key(SDLK_F11);
+        }
+        {
+            Player second({}, file);
+            StoryDriver ui{second, directory, false};
+            ui.require(second.video_filter_.mode() == soft && !second.video_filter_.ai_unavailable() &&
+                       !second.video_filter_.denoise && (SDL_GetWindowFlags(second.window_.get()) & SDL_WINDOW_FULLSCREEN),
+                       "View settings did not survive restart");
+            ui.key(SDLK_F11);
+            second.action(Action::original);
+            second.action(Action::denoise);
+        }
+        {
+            Launch options;
+            options.video = soft;
+            options.no_denoise = true;
+            Player temporary(options, file);
+            StoryDriver ui{temporary, directory, false};
+            ui.require(temporary.video_filter_.mode() == soft && !temporary.video_filter_.denoise, "Session overrides ignored");
+        }
+        {
+            Player restored({}, file);
+            StoryDriver ui{restored, directory, false};
+            ui.require(restored.video_filter_.mode() == original && restored.video_filter_.denoise &&
+                       !(SDL_GetWindowFlags(restored.window_.get()) & SDL_WINDOW_FULLSCREEN),
+                       "A launch override overwrote a saved preference");
+        }
+        std::ofstream(file) << "video=unknown\ndenoise=invalid\nunknown=ignored\n";
+        const auto defaults = cue::ViewSettings::load(file);
+        if (defaults.video != ai || !defaults.denoise || defaults.fullscreen)
+            throw std::runtime_error("Bad preferences did not recover the defaults");
     }
 
     void inspect(std::string name)
@@ -781,9 +834,14 @@ int main(int argc, char** argv) try {
     Sdl init(enabled("--audio"));
     const fs::path output(argv[2]);
     fs::create_directories(output);
+    if (std::string_view(argv[1]) == "--test-view") {
+        StoryDriver::check_view_settings(output);
+        return 0;
+    }
     Launch launch;
     launch.case_file = output / "verdict.save";
-    Player player(launch);
+    launch.video = cue::VideoMode::original;
+    Player player(launch, {});
     player.open_discs(std::array{fs::path(argv[1])});
     StoryDriver{player, output, enabled("--capture")}.play();
     return 0;

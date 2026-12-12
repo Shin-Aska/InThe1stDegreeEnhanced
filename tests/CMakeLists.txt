@@ -15,6 +15,15 @@ add_dependencies(test-video-filter cue-play)
 add_test(NAME cue-play.video-filter COMMAND test-video-filter)
 set_tests_properties(cue-play.video-filter PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 
+add_executable(test-story-player ../src/cue_player.cpp)
+target_compile_definitions(test-story-player PRIVATE IN1D_STORY_TEST IN1D_VERSION="${PROJECT_VERSION}")
+target_include_directories(test-story-player PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${icons}")
+target_link_libraries(test-story-player PRIVATE cue_runtime)
+add_dependencies(test-story-player cue-play)
+add_test(NAME cue-play.view-settings COMMAND test-story-player --test-view "${CMAKE_BINARY_DIR}/settings-test")
+set_tests_properties(cue-play.view-settings PROPERTIES
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software")
+
 set(DISC_INSPECT_CUE_DIR "" CACHE PATH "Directory containing the two original CUE sheets")
 if(NOT DISC_INSPECT_CUE_DIR)
     return()
@@ -36,11 +45,6 @@ add_test(NAME mohawk.courtroom COMMAND test-mohawk_interviews "${disc2}")
 add_test(NAME mohawk.trial-opening COMMAND test-mohawk_scenes "${disc1}" "${disc2}")
 add_test(NAME cue-play.midi COMMAND test-cue_midi "${disc1}" "${disc2}")
 
-add_executable(test-story-player ../src/cue_player.cpp)
-target_compile_definitions(test-story-player PRIVATE IN1D_STORY_TEST IN1D_VERSION="${PROJECT_VERSION}")
-target_include_directories(test-story-player PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${icons}")
-target_link_libraries(test-story-player PRIVATE cue_runtime)
-add_dependencies(test-story-player cue-play)
 add_test(NAME cue-play.story-player COMMAND test-story-player "${disc1}" "${CMAKE_BINARY_DIR}/story-test")
 set_tests_properties(cue-play.story-player PROPERTIES
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software")

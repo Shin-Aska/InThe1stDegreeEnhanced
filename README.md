@@ -15,7 +15,7 @@ A native C++20 and SDL3 player for the original two English **In the 1st Degree*
 3. Keep both CUEs beside the image files they name. Choose **File → Open CUE** and select `1STDEGREE1.cue`. The player looks for `1STDEGREE2.cue` in the same folder when you go to trial. You can also open both together.
 4. Choose **Start new game** for the introduction or **Skip to office** to begin investigating.
 
-Choose **Original**, **Soft** or **AI 2x** under **View**, even while paused. AI 2x runs offline with a bundled shader and falls back to Soft when OpenGL 3.3 or floating-point render targets are unavailable.
+The player starts with **AI 2x** and **Denoise AI** enabled. Choose **Original**, **Soft** or **AI 2x** under **View**, even while paused. The game remembers your filter, denoising and fullscreen choices across launches. AI 2x runs offline with a bundled shader and falls back to Soft when OpenGL 3.3 or floating-point render targets are unavailable.
 
 The [player guide](docs/playing.md) covers controls, saves, music and trial procedure. Saves from the native Rebuilt preview stay in the same folder. The [disc profile](docs/disc-profile.md) describes supported data, known differences and test routes. It contains spoilers.
 

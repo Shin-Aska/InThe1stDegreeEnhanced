@@ -7,6 +7,7 @@
 #include "sha256.hpp"
 #include "story_screen.hpp"
 #include "video_filter.hpp"
+#include "view_settings.hpp"
 
 #include <SDL3/SDL.h>
 #ifndef IN1D_STORY_TEST
@@ -208,6 +209,18 @@ fs::path path_from_utf8(std::string_view text)
     return fs::path(std::u8string(text.begin(), text.end()));
 }
 
+fs::path user_file(const char* filename)
+{
+    // Keep the original native preview's save directory across the rename.
+    const std::unique_ptr<char, decltype(&SDL_free)> folder(
+        SDL_GetPrefPath("InThe1stDegreeRebuilt", "Native"), SDL_free);
+    if (!folder) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Could not locate the preferences folder: %s", SDL_GetError());
+        return {};
+    }
+    return path_from_utf8(folder.get()) / filename;
+}
+
 struct Sdl {
     explicit Sdl(bool audio)
     {
@@ -240,8 +253,8 @@ struct Launch {
     std::optional<AssetReference> asset;
     std::string snapshot;
     double time = 0;
-    cue::VideoMode video = cue::VideoMode::original;
-    bool denoise = true;
+    std::optional<cue::VideoMode> video;
+    bool no_denoise = false;
     bool raw = false;
     bool resume = false;
 };
@@ -291,13 +304,10 @@ Launch arguments(int argc, char** argv)
             if (!fs::is_regular_file(path_from_utf8(launch.soundfont)))
                 throw std::runtime_error("SoundFont file not found: " + launch.soundfont);
         } else if (arg == "--video") {
-            const auto value = next();
-            if (value == "original") launch.video = cue::VideoMode::original;
-            else if (value == "soft") launch.video = cue::VideoMode::soft;
-            else if (value == "ai") launch.video = cue::VideoMode::ai;
-            else throw std::runtime_error("Expected original, soft or ai for --video");
+            launch.video = cue::parse_video_mode(next());
+            if (!launch.video) throw std::runtime_error("Expected original, soft or ai for --video");
         } else if (arg == "--no-denoise") {
-            launch.denoise = false;
+            launch.no_denoise = true;
         } else if (arg == "--resume") {
             launch.resume = true;
         } else if (arg == "--asset" && !launch.asset) {
@@ -555,12 +565,13 @@ class Player {
     friend struct StoryDriver;
 #endif
 public:
-    explicit Player(const Launch& launch)
+    Player(const Launch& launch, const fs::path& settings_file)
         : window_(SDL_CreateWindow("In the 1st Degree Enhanced",
             launch.asset || !launch.movie.empty() ? 1000 : 960,
             launch.asset || !launch.movie.empty() ? 650 : 780,
             launch.snapshot.empty() ? (SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY) : SDL_WINDOW_HIDDEN), SDL_DestroyWindow),
           renderer_(window_ ? SDL_CreateRenderer(window_.get(), launch.snapshot.empty() ? nullptr : "software") : nullptr, SDL_DestroyRenderer),
+          settings_file_(settings_file), settings_(cue::ViewSettings::load(settings_file)),
           scene_override_(launch.scene), case_file_(launch.case_file), soundfont_(launch.soundfont),
           raw_(launch.raw), snapshot_mode_(!launch.snapshot.empty())
     {
@@ -575,8 +586,10 @@ public:
         check(SDL_SetWindowMinimumSize(window_.get(), 640, 416), "Could not set the minimum window size");
         check(SDL_SetRenderLogicalPresentation(renderer_.get(), static_cast<int>(canvas_width), static_cast<int>(canvas_height),
             SDL_LOGICAL_PRESENTATION_LETTERBOX), "Could not set the playback canvas");
-        video_filter_.denoise = launch.denoise;
-        video_filter_.select(launch.video);
+        video_filter_.denoise = settings_.denoise && !launch.no_denoise;
+        video_filter_.select(launch.video.value_or(settings_.video));
+        if (settings_.fullscreen && !snapshot_mode_ && !SDL_SetWindowFullscreen(window_.get(), true))
+            SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Could not restore fullscreen: %s", SDL_GetError());
     }
 
     void open_discs(std::span<const fs::path> paths, bool enter_office = true)
@@ -900,11 +913,9 @@ private:
     fs::path case_save_path() const
     {
         if (!case_file_.empty()) return case_file_;
-        // Keep the original native preview's save directory across the rename.
-        const std::unique_ptr<char, decltype(&SDL_free)> preferences(
-            SDL_GetPrefPath("InThe1stDegreeRebuilt", "Native"), SDL_free);
-        check(preferences != nullptr, "Could not locate the case save folder");
-        return path_from_utf8(preferences.get()) / "case.in1d";
+        const auto file = user_file("case.in1d");
+        check(!file.empty(), "Could not locate the case save folder");
+        return file;
     }
 
     void save_case()
@@ -2815,12 +2826,20 @@ private:
             if (verdict_) show_trial_result();
             else show_interviews(mohawk::InterviewLocation::courtroom);
             break;
-        case Action::fullscreen:
-            check(SDL_SetWindowFullscreen(window_.get(), !(SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_FULLSCREEN)), "Could not switch fullscreen");
+        case Action::fullscreen: {
+            const bool fullscreen = !(SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_FULLSCREEN);
+            check(SDL_SetWindowFullscreen(window_.get(), fullscreen), "Could not switch fullscreen");
+            settings_.fullscreen = fullscreen;
+            settings_.save(settings_file_);
             break;
+        }
         case Action::original: case Action::soft: case Action::ai: {
             const auto mode = command == Action::original ? cue::VideoMode::original :
                               command == Action::soft ? cue::VideoMode::soft : cue::VideoMode::ai;
+            // Selecting an already active fallback or command-line override
+            // is also an explicit preference for the next session.
+            settings_.video = mode;
+            settings_.save(settings_file_);
             if (mode == video_filter_.mode()) break;
             // First shader compilation can take longer than a video frame.
             const bool resume = playing_ && mode == cue::VideoMode::ai;
@@ -2832,6 +2851,8 @@ private:
         }
         case Action::denoise:
             video_filter_.denoise = !video_filter_.denoise;
+            settings_.denoise = video_filter_.denoise;
+            settings_.save(settings_file_);
             if (texture_ && video_filter_.mode() == cue::VideoMode::ai) refresh_video();
             break;
         }
@@ -3507,6 +3528,8 @@ private:
 
     Window window_{nullptr, SDL_DestroyWindow};
     Renderer renderer_{nullptr, SDL_DestroyRenderer};
+    fs::path settings_file_;
+    cue::ViewSettings settings_;
     cue::VideoFilter video_filter_;
     cue::VideoFrame original_frame_;
     Texture texture_{nullptr, SDL_DestroyTexture};
@@ -3576,7 +3599,7 @@ int main(int argc, char** argv)
         }
         const auto launch = arguments(argc, argv);
         const Sdl sdl(launch.snapshot.empty());
-        Player player(launch);
+        Player player(launch, user_file("view.ini"));
         if (!launch.disc.empty()) {
             const std::array paths{launch.disc, launch.additional_disc};
             player.open_discs(std::span{paths}.first(launch.additional_disc.empty() ? 1 : 2),

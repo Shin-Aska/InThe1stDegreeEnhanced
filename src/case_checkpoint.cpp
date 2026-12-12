@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "case_checkpoint.hpp"
+#include "save_stage.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -83,28 +84,6 @@ bool game_disc(std::uint16_t number)
 {
     return number == 1 || number == 2;
 }
-
-struct SaveStage {
-    explicit SaveStage(const fs::path& target)
-    {
-        for (unsigned suffix = 0;; ++suffix) {
-            directory = target;
-            directory += ".stage-" + std::to_string(suffix);
-            std::error_code error;
-            if (fs::create_directory(directory, error)) break;
-            if (error && error != std::errc::file_exists) throw fs::filesystem_error("Could not stage the case save", directory, error);
-        }
-    }
-
-    ~SaveStage()
-    {
-        std::error_code ignored;
-        fs::remove(directory / "save", ignored);
-        fs::remove(directory, ignored);
-    }
-
-    fs::path directory;
-};
 
 } // namespace
 
@@ -206,7 +185,7 @@ void save(const fs::path& path, const Case& state)
 {
     const auto target = fs::absolute(path);
     fs::create_directories(target.parent_path());
-    const SaveStage stage(target);
+    const storage::SaveStage stage(target);
     const auto temporary = stage.directory / "save";
     std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
     if (!output) throw std::runtime_error("Could not create the case save");

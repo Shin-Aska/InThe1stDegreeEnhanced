@@ -13,14 +13,16 @@ After 90 seconds the title starts the introduction automatically. Skip it to ret
 
 ## Movie picture
 
-Open **View** to change the filter for all movies, including the office TV. Menus, still artwork and documents keep their original rendering. Press Space to pause and compare the same frame.
+The first launch uses **AI 2x** with **Denoise AI** on. Open **View** to change the filter for all movies, including the office TV. Menus, still artwork and documents keep their original rendering. Press Space to pause and compare the same frame.
 
 * **Original** uses the game's usual linear scaling.
 * **Soft** smooths small color variations and doubles the picture with a cubic filter.
-* **AI 2x** runs the bundled FSRCNNX neural network locally. It doubles the width and height of each new video frame. If OpenGL 3.3 or floating-point render targets are unavailable, the player uses Soft.
+* **AI 2x** runs the bundled FSRCNNX neural network locally. It doubles the width and height of each new video frame. If OpenGL 3.3 or floating-point render targets are unavailable, the player uses Soft temporarily and retries AI on the next launch.
 * **Denoise AI** smooths the source before neural upscaling. Turn it off to compare fine detail. It affects only AI 2x.
 
-For a single session, add `--video original`, `--video soft` or `--video ai` to the launch command. Add `--no-denoise` to disable noise reduction temporarily.
+The player remembers your filter, denoising and fullscreen choices immediately in `view.ini` in SDL's per-user `InThe1stDegreeRebuilt/Native` folder. These preferences apply across cases. To restore the defaults, close the game and rename `view.ini`.
+
+For a single session, add `--video original`, `--video soft` or `--video ai` to the launch command. Add `--no-denoise` to disable noise reduction temporarily. These flags leave saved preferences intact.
 
 ## Investigate and try the case
 
