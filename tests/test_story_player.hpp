@@ -69,6 +69,133 @@ struct StoryDriver {
             throw std::runtime_error("Bad preferences did not recover the defaults");
     }
 
+    void pick(DiscSelection purpose, int disc, std::vector<fs::path> paths)
+    {
+        require(player.pending_ && player.pending_->purpose == purpose && player.pending_->number == disc,
+                "Unexpected disc prompt");
+        std::vector<std::u8string> names;
+        for (const auto& path : paths) names.push_back(path.u8string());
+        std::vector<const char*> files;
+        for (const auto& name : names) files.push_back(reinterpret_cast<const char*>(name.c_str()));
+        files.push_back(nullptr);
+        selected_disc(new std::shared_ptr<Selection>(player.pending_), files.data(), 0);
+        player.finish_selection();
+    }
+
+    static void check_disc_paths(const fs::path& directory, const fs::path& source1, const fs::path& source2)
+    {
+        const storage::SaveStage scratch(directory / "paths");
+        const auto file = scratch.directory / "save";
+        const auto first = scratch.directory / u8"Office = café.cue";
+        const auto second = scratch.directory / "other folder" / u8"Trial 二.cue";
+        fs::create_directory(second.parent_path());
+        // Relocate only tiny CUEs. Both reference the user's original images in place.
+        const auto link = [](const fs::path& path, const fs::path& source) {
+            const auto image = disc::Image(source).image_path().generic_u8string();
+            std::ofstream(path) << "FILE \"" << std::string(image.begin(), image.end())
+                                << "\" BINARY\n TRACK 01 MODE1/2352\n INDEX 01 00:00:00\n";
+        };
+        link(first, source1);
+        link(second, source2);
+        Launch launch;
+        launch.video = cue::VideoMode::original;
+        launch.case_file = scratch.directory / "case.in1d";
+        {
+            Player game(launch, {}, file);
+            StoryDriver ui{game, directory, false};
+            game.open_saved_discs();
+            ui.pick(DiscSelection::open_media, 0, {first});
+            ui.pick(DiscSelection::setup_other, 2, {first});
+            ui.require(!fs::exists(file) && game.media_.empty(), "Duplicate CUEs accepted");
+            ui.pick(DiscSelection::setup_other, 2, {second});
+            ui.require(!game.pending_ && game.story_playing() && cue::DiscPaths::load(file) == cue::DiscPaths{first, second},
+                       "Separate CUE locations were not saved");
+            game.new_case();
+            game.save_case();
+            ui.require(checkpoint::load(launch.case_file).discs.size() == 1, "Office save requires both discs");
+        }
+        {
+            Player game(launch, {}, file);
+            StoryDriver ui{game, directory, false};
+            game.open_saved_discs();
+            ui.require(game.story_playing() && !game.pending_ && game.media_.size() == 1, "Restart did not load Disc 1 alone");
+            game.resume_case();
+            game.story_choice(story::trial);
+            ui.require(game.story_playing() && !game.pending_ && game.media_.size() == 2, "Trial did not auto-load Disc 2");
+            ui.key(SDLK_S);
+            game.save_case();
+            ui.require(checkpoint::load(launch.case_file).discs.size() == 2, "Trial save missing its second disc");
+        }
+        const auto moved = second.parent_path() / "relocated.cue";
+        fs::rename(second, moved);
+        {
+            Player game(launch, {}, file);
+            StoryDriver ui{game, directory, false};
+            game.open_saved_discs();
+            ui.require(!game.pending_ && game.story_playing(), "Missing trial disc blocked startup");
+            const auto trial = checkpoint::load(launch.case_file);
+            auto office = trial;
+            office.play->commands.clear();
+            checkpoint::save(launch.case_file, office);
+            game.resume_case();
+            ui.require(!game.pending_ && game.story_->game.phase == story::Phase::office && !game.story_playing(),
+                       "Old two-disc office save required the trial disc");
+            checkpoint::save(launch.case_file, trial);
+            game.story_choice(story::trial);
+            ui.pick(DiscSelection::story_trial, 2, {});
+            ui.require(game.story_->game.phase == story::Phase::office && !game.pending_, "Cancel lost office state");
+            game.story_choice(story::trial);
+            ui.pick(DiscSelection::story_trial, 2, {first});
+            ui.require(cue::DiscPaths::load(file).second == second, "Rejected disc overwrote the last good path");
+            ui.pick(DiscSelection::story_trial, 2, {moved});
+            ui.require(game.story_playing() && cue::DiscPaths::load(file).second == moved, "Trial did not continue after repair");
+        }
+        {
+            Player game(launch, {}, file);
+            StoryDriver ui{game, directory, false};
+            game.resume_case();
+            ui.require(!game.pending_ && game.story_ && game.story_->game.phase == story::Phase::prediction,
+                       "Old save did not use the new Disc 2 path");
+        }
+        {
+            const storage::SaveStage empty(directory / "fresh");
+            Player game(launch, {}, empty.directory / "save");
+            StoryDriver ui{game, directory, false};
+            game.resume_case();
+            ui.pick(DiscSelection::resume, 2, {first});
+            ui.require(!game.story_ && !fs::exists(game.disc_file_), "Mismatched replacement accepted");
+            ui.pick(DiscSelection::resume, 2, {moved});
+            ui.require(!game.pending_ && game.story_ && game.story_->game.phase == story::Phase::prediction &&
+                       cue::DiscPaths::load(game.disc_file_) == cue::DiscPaths{first, moved},
+                       "Resume did not finish after replacing the missing trial disc");
+        }
+        const auto replacement = scratch.directory / "replacement.cue";
+        fs::rename(first, replacement);
+        {
+            Player game(launch, {}, file);
+            StoryDriver ui{game, directory, false};
+            game.open_saved_discs();
+            ui.pick(DiscSelection::open_media, 1, {replacement});
+            ui.require(game.story_playing() && cue::DiscPaths::load(file) == cue::DiscPaths{replacement, moved},
+                       "Repairing Disc 1 lost Disc 2");
+        }
+        const auto nearby = scratch.directory / "1stDEGREE2.CUE";
+        fs::rename(moved, nearby);
+        {
+            Player game(launch, {}, file);
+            StoryDriver ui{game, directory, false};
+            game.open_saved_discs();
+            game.new_case();
+            game.story_choice(story::trial);
+            ui.require(!game.pending_ && game.story_playing() && cue::DiscPaths::load(file).second == nearby,
+                       "Failed to recover from the neighboring CUE");
+        }
+        fs::remove(nearby);
+        fs::remove(replacement);
+        fs::remove(second.parent_path());
+        fs::remove(launch.case_file);
+    }
+
     void inspect(std::string name)
     {
         player.render();
@@ -836,6 +963,10 @@ int main(int argc, char** argv) try {
     fs::create_directories(output);
     if (std::string_view(argv[1]) == "--test-view") {
         StoryDriver::check_view_settings(output);
+        return 0;
+    }
+    if (argc == 5 && enabled("--test-discs")) {
+        StoryDriver::check_disc_paths(output, argv[1], argv[4]);
         return 0;
     }
     Launch launch;

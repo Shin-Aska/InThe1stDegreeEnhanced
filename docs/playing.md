@@ -7,7 +7,11 @@ Keep each CUE sheet beside the image it names. The native SDL3 game reads both E
 * **Windows** — Extract the ZIP and run `InThe1stDegreeEnhanced.exe`. Keep the DLLs and the `soundfonts` directory beside the player.
 * **Debian 13 on x86-64** — From the package directory, run `sudo apt install ./inthe1stdegreeenhanced_*_amd64.deb`. Launch In the 1st Degree Enhanced from Games or run `inthe1stdegreeenhanced`. Other Linux builds require matching SDL3, FFmpeg and FluidSynth libraries.
 
-Choose **File → Open CUE** and select `1STDEGREE1.cue`. You can also select both CUEs together. When you go to trial the player looks for `1STDEGREE2.cue` beside Disc 1 and asks for its location if needed. Select **Start new game** for the introduction or **Skip to office** to start investigating.
+On first launch, select both CUEs in either order. You can also select just `1STDEGREE1.cue`. The player looks for `1STDEGREE2.cue` beside it. If your discs are in different folders, choose the other CUE in the second dialog. You can cancel the Disc 2 dialog and play the office until you go to trial.
+
+The player checks that the discs belong together and remembers their locations in `discs.ini` in SDL's per-user `InThe1stDegreeRebuilt/Native` folder. Later launches start from Disc 1 and open Disc 2 when needed. If a location stops working, the player looks beside the other disc before asking you to locate the missing CUE. Use **File → Open discs** (Ctrl+O) to change locations manually.
+
+Select **Start new game** for the introduction or **Skip to office** to start investigating.
 
 After 90 seconds the title starts the introduction automatically. Skip it to return to the title. Only **Start new game** continues through the introduction into the office.
 
@@ -47,13 +51,13 @@ For a single session, add `--video original`, `--video soft` or `--video ai` to 
 | S during a case scene | Skip the entire sequence and keep the chosen action |
 | Esc outside playback | Close a prompt or go back |
 | Ctrl+S / Ctrl+L | Save / load |
-| Ctrl+N / Ctrl+O | New case / open CUE |
+| Ctrl+N / Ctrl+O | New case / open discs |
 | M / Ctrl+T / F2 | Browse movies / browse tapes / return to the case |
 | F11 | Toggle fullscreen |
 
 ## Saves and audio
 
-The default save is `case.in1d` in SDL's per-user InThe1stDegreeRebuilt/Native folder. Saving during an answer keeps your choice and resumes at the next decision. Listening to a speaker preview alone never asks the question. Use `--case-file <path>` for a separate slot and `--resume` to load at launch. If the discs moved, open the matching CUEs together before loading.
+The default save is `case.in1d` in SDL's per-user InThe1stDegreeRebuilt/Native folder. Saving during an answer keeps your choice and resumes at the next decision. Listening to a speaker preview alone never asks the question. Use `--case-file <path>` for a separate slot and `--resume` to load at launch. Older saves can use the new CUE locations. The player checks the discs against the saved case before resuming.
 
 New saves use version 4. Version 3 saves open directly. If you continued calling witnesses after the earlier build let you rest a weak case, the player keeps that testimony and skips the superseded rest. A save at the ruling itself now opens on the directed acquittal. Versions 1 and 2 still open with the prototype rules. Start a new case for the restored rules. The port does not import the historical Windows save format.
 

@@ -3,6 +3,7 @@
 #include "courtroom_rules.hpp"
 #include "cue_midi.hpp"
 #include "cue_movie.hpp"
+#include "disc_paths.hpp"
 #include "mohawk.hpp"
 #include "sha256.hpp"
 #include "story_screen.hpp"
@@ -512,13 +513,16 @@ std::optional<fs::path> neighboring_cue(const fs::path& existing_cue, std::uint1
     return std::nullopt;
 }
 
-enum class DiscSelection { open_media, start_trial, submit_trial, story_trial };
+enum class OpenMode { play, setup, remembered, preview };
+enum class DiscSelection { open_media, setup_other, resume, start_trial, submit_trial, story_trial };
 
 struct Selection {
     std::atomic<bool> ready = false;
     std::vector<fs::path> paths;
     std::string error;
     DiscSelection purpose = DiscSelection::open_media;
+    std::uint16_t number = 0;
+    cue::DiscPaths choices;
 };
 
 void SDLCALL selected_disc(void* userdata, const char* const* files, int)
@@ -541,7 +545,7 @@ enum class Action { open_disc, new_case, save_case, resume_case, browse, browse_
                     office, interviews, courtroom, fullscreen, original, soft, ai, denoise };
 
 struct Item { const char* title; const char* shortcut; Action action; };
-constexpr Item file_items[]{{"Open CUE...", "Ctrl+O", Action::open_disc}, {"Browse movies", "M", Action::browse},
+constexpr Item file_items[]{{"Open discs...", "Ctrl+O", Action::open_disc}, {"Browse movies", "M", Action::browse},
     {"Browse tapes", "Ctrl+T", Action::browse_tapes}, {"Save case", "Ctrl+S", Action::save_case},
     {"Resume case", "Ctrl+L", Action::resume_case}, {"New case", "Ctrl+N", Action::new_case}, {"Quit", "", Action::quit}};
 constexpr Item playback_items[]{{"Play / Pause", "Space", Action::play_pause}, {"Restart", "R", Action::restart}};
@@ -565,13 +569,14 @@ class Player {
     friend struct StoryDriver;
 #endif
 public:
-    Player(const Launch& launch, const fs::path& settings_file)
+    Player(const Launch& launch, const fs::path& settings_file, const fs::path& disc_file = {})
         : window_(SDL_CreateWindow("In the 1st Degree Enhanced",
             launch.asset || !launch.movie.empty() ? 1000 : 960,
             launch.asset || !launch.movie.empty() ? 650 : 780,
             launch.snapshot.empty() ? (SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY) : SDL_WINDOW_HIDDEN), SDL_DestroyWindow),
           renderer_(window_ ? SDL_CreateRenderer(window_.get(), launch.snapshot.empty() ? nullptr : "software") : nullptr, SDL_DestroyRenderer),
           settings_file_(settings_file), settings_(cue::ViewSettings::load(settings_file)),
+          disc_file_(disc_file), disc_paths_(cue::DiscPaths::load(disc_file)),
           scene_override_(launch.scene), case_file_(launch.case_file), soundfont_(launch.soundfont),
           raw_(launch.raw), snapshot_mode_(!launch.snapshot.empty())
     {
@@ -592,22 +597,66 @@ public:
             SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Could not restore fullscreen: %s", SDL_GetError());
     }
 
-    void open_discs(std::span<const fs::path> paths, bool enter_office = true)
+    void open_saved_discs()
+    {
+        // Only the office disc is required at launch. The trial disc may be offline.
+        const auto try_first = [&](const fs::path& path) {
+            if (path.empty()) return false;
+            try {
+                open_discs(std::span{&path, 1}, OpenMode::remembered);
+                return true;
+            } catch (const std::exception&) {
+                return false;
+            }
+        };
+        if (try_first(disc_paths_.first)) return;
+        if (!disc_paths_.second.empty()) {
+            const auto nearby = neighboring_cue(disc_paths_.second, 1);
+            if (nearby && *nearby != disc_paths_.first && try_first(*nearby)) return;
+        }
+        if (!disc_paths_.first.empty()) status_ = "Saved Disc 1 unavailable. Locate its CUE sheet to continue.";
+        choose_disc(DiscSelection::open_media, disc_paths_.first.empty() ? 0 : 1);
+    }
+
+    void open_discs(std::span<const fs::path> paths, OpenMode mode = OpenMode::play)
     {
         if (paths.empty() || paths.size() > 2) throw std::runtime_error("Select one CUE sheet or both game discs");
         DiscSet media;
         for (const auto& path : paths) media.push_back(std::make_unique<DiscMedia>(path));
-        replace_discs(std::move(media));
-        if (enter_office && media_.front()->number == 1) {
-            try {
-                start_story(!snapshot_mode_);
-            } catch (const std::exception& error) {
-                report(error);
+        auto& selected = *media.front();
+        if (mode == OpenMode::remembered && selected.number != 1)
+            throw std::runtime_error("The saved Disc 1 CUE does not contain Disc 1");
+        if (media.size() == 1 && selected.number &&
+            (mode == OpenMode::setup || (mode == OpenMode::play && !disc_file_.empty() && selected.number == 1))) {
+            if (auto other = locate_other_disc(selected)) {
+                media.push_back(std::move(other));
+            } else if (mode == OpenMode::setup) {
+                // Keep the current case intact until the user finishes the second picker.
+                cue::DiscPaths choices;
+                (selected.number == 1 ? choices.first : choices.second) = selected.cue;
+                choose_disc(DiscSelection::setup_other, selected.number == 1 ? 2 : 1, choices);
+                return;
             }
+        }
+        replace_discs(std::move(media));
+        if (mode != OpenMode::preview && media_.front()->number == 1) {
+            start_story(!snapshot_mode_);
+            remember_discs();
         }
     }
 
 private:
+    void remember_discs()
+    {
+        if (disc_file_.empty()) return;
+        auto paths = disc_paths_;
+        if (const auto* first = find_disc(media_, 1)) paths.first = first->cue;
+        if (const auto* second = find_disc(media_, 2)) paths.second = second->cue;
+        if (paths == disc_paths_) return;
+        paths.save(disc_file_);
+        disc_paths_ = std::move(paths);
+    }
+
     void replace_discs(DiscSet media)
     {
         if (media.size() == 2) {
@@ -812,10 +861,11 @@ public:
         }
     }
 
-    void resume_case()
+    void resume_case(const cue::DiscPaths& choices = {})
     {
         auto state = checkpoint::load(case_save_path());
-        auto discs = reopen_case_discs(state);
+        auto discs = reopen_case_discs(state, choices);
+        if (discs.empty()) return; // Waiting for a replacement CUE.
         auto* office_disc = find_disc(discs, 1);
         std::optional<OfficeDesk> office;
         if (office_disc) office.emplace(read_office(*office_disc));
@@ -849,6 +899,7 @@ public:
             restore_story_music();
             status_ = "Case resumed";
             log_story();
+            remember_discs();
             return;
         }
 
@@ -907,6 +958,7 @@ public:
                       << " | murder ASET:" << verdict_->position.homicide_asset << " | score " << verdict_->score.total()
                       << " | " << (verdict_->position.viewed ? "viewed" : "ready") << '\n';
         }
+        remember_discs();
     }
 
 private:
@@ -924,6 +976,9 @@ private:
         checkpoint::Case state;
         for (const auto& disc : media_) {
             if (!disc->number) throw std::runtime_error("This CUE has no case data");
+            // Setting up both discs should not make an office save depend on Disc 2.
+            if (disc->number == 2 && story_ &&
+                (story_->next ? *story_->next : story_->game).phase == story::Phase::office) continue;
             auto shared = disc->archive_digest(disc->shared);
             if (state.shared_digest.empty()) state.shared_digest = std::move(shared);
             else if (state.shared_digest != shared) throw std::runtime_error("The discs contain different case data");
@@ -974,17 +1029,44 @@ private:
                   << " documents | " << state.history.recordings.size() << " recordings\n";
     }
 
-    DiscSet reopen_case_discs(const checkpoint::Case& state)
+    DiscSet reopen_case_discs(const checkpoint::Case& state, const cue::DiscPaths& choices)
     {
         DiscSet discs;
         for (const auto& stored : state.discs) {
             const auto* current = find_disc(media_, stored.number);
-            auto disc = std::make_unique<DiscMedia>(current ? current->cue : stored.cue);
-            if (disc->number != stored.number || disc->archive_digest(disc->shared) != state.shared_digest ||
-                disc->archive_digest(disc->assets) != stored.asset_digest) {
-                throw std::runtime_error("The CUE for Disc " + std::to_string(stored.number) + " does not match the case save");
+            // Older office saves could list both discs even before Go to trial.
+            // Prediction and opening already need Disc 2, before trial_entered is set.
+            if (!current && stored.number == 2 && state.play &&
+                std::ranges::find(state.play->commands, story::trial) == state.play->commands.end()) continue;
+            const auto& picked = stored.number == 1 ? choices.first : choices.second;
+            const auto& saved = stored.number == 1 ? disc_paths_.first : disc_paths_.second;
+            std::set<fs::path> attempted;
+            const auto try_path = [&](const fs::path& path) {
+                if (path.empty() || !attempted.insert(path).second) return false;
+                try {
+                    auto disc = std::make_unique<DiscMedia>(path);
+                    if (disc->number != stored.number || disc->archive_digest(disc->shared) != state.shared_digest ||
+                        disc->archive_digest(disc->assets) != stored.asset_digest) return false;
+                    discs.push_back(std::move(disc));
+                    return true;
+                } catch (const std::exception&) {
+                    return false;
+                }
+            };
+            if (try_path(picked) || (current && try_path(current->cue))) continue;
+            if (!current && (try_path(saved) || try_path(stored.cue))) continue;
+            if (!current) {
+                const auto& other = !discs.empty() ? discs.front()->cue :
+                    (stored.number == 1 ? disc_paths_.second : disc_paths_.first);
+                if (!other.empty()) {
+                    const auto nearby = neighboring_cue(other, stored.number);
+                    if (nearby && try_path(*nearby)) continue;
+                }
             }
-            discs.push_back(std::move(disc));
+            if (snapshot_mode_)
+                throw std::runtime_error("The CUE for Disc " + std::to_string(stored.number) + " does not match the case save");
+            choose_disc(DiscSelection::resume, stored.number, choices, !picked.empty());
+            return {};
         }
         for (const auto& current : media_) {
             if (current->number && !find_disc(discs, current->number) && current->archive_digest(current->shared) == state.shared_digest) {
@@ -1916,12 +1998,34 @@ private:
         }
     }
 
-    void attach_case_disc(DiscMedia& existing, const fs::path& cue, std::uint16_t number)
+    std::unique_ptr<DiscMedia> matching_disc(DiscMedia& existing, const fs::path& path)
     {
-        auto addition = std::make_unique<DiscMedia>(cue);
-        if (number == 1) validate_disc_pair(*addition, existing);
-        else validate_disc_pair(existing, *addition);
+        auto other = std::make_unique<DiscMedia>(path);
+        if (existing.number == 1) validate_disc_pair(existing, *other);
+        else validate_disc_pair(*other, existing);
+        return other;
+    }
 
+    std::unique_ptr<DiscMedia> locate_other_disc(DiscMedia& existing)
+    {
+        const auto& saved = existing.number == 1 ? disc_paths_.second : disc_paths_.first;
+        const auto try_path = [&](const fs::path& path) -> std::unique_ptr<DiscMedia> {
+            if (path.empty() || path == existing.cue) return {};
+            try {
+                return matching_disc(existing, path);
+            } catch (const std::exception&) {
+                return {};
+            }
+        };
+        if (auto other = try_path(saved)) return other;
+        const auto nearby = neighboring_cue(existing.cue, existing.number == 1 ? 2 : 1);
+        if (nearby && *nearby != saved) return try_path(*nearby);
+        return {};
+    }
+
+    void attach_case_disc(std::unique_ptr<DiscMedia> addition)
+    {
+        const auto number = addition->number;
         auto movies = movies_;
         auto tapes = tape_names_;
         append_catalog(*addition, movies, tapes);
@@ -1930,22 +2034,19 @@ private:
         std::ranges::sort(media_, {}, [](const auto& disc) { return disc->number; });
         movies_ = std::move(movies);
         tape_names_ = std::move(tapes);
+        remember_discs();
         std::clog << "Disc " << number << " attached to the current case\n";
     }
 
     DiscMedia* require_case_disc(DiscMedia& existing, std::uint16_t number, DiscSelection purpose)
     {
         if (auto* disc = find_disc(media_, number)) return disc;
-        status_ = "Select the Disc " + std::to_string(number) + " CUE to continue";
-        if (const auto cue = neighboring_cue(existing.cue, number)) {
-            try {
-                attach_case_disc(existing, *cue, number);
-                return find_disc(media_, number);
-            } catch (const std::exception& error) {
-                report(error);
-            }
+        if (auto other = locate_other_disc(existing)) {
+            attach_case_disc(std::move(other));
+            return find_disc(media_, number);
         }
-        choose_disc(purpose);
+        status_ = "Select the Disc " + std::to_string(number) + " CUE to continue";
+        choose_disc(purpose, number);
         return nullptr;
     }
 
@@ -2570,44 +2671,80 @@ private:
         std::cerr << "cue-play: " << status_ << '\n';
     }
 
-    void choose_disc(DiscSelection purpose = DiscSelection::open_media)
+    void choose_disc(DiscSelection purpose = DiscSelection::open_media, std::uint16_t number = 0,
+                     const cue::DiscPaths& choices = {}, bool retry = false)
     {
         if (pending_) return;
         pending_ = std::make_shared<Selection>();
         pending_->purpose = purpose;
-        static constexpr SDL_DialogFileFilter filter{"CUE sheets", "cue"};
-        SDL_ShowOpenFileDialog(selected_disc, new std::shared_ptr<Selection>(pending_), window_.get(), &filter, 1, nullptr,
-            purpose == DiscSelection::open_media);
+        pending_->number = number;
+        pending_->choices = choices;
+#ifndef IN1D_STORY_TEST
+        const bool many = purpose == DiscSelection::open_media;
+        std::string title = retry ? "Invalid selection. " : "";
+        if (many) title += number ? "Locate Disc 1 or both game CUEs" : "Choose one or both game CUEs";
+        else {
+            title += "Locate Disc " + std::to_string(number) + " CUE";
+            if (purpose == DiscSelection::setup_other && number == 2) title += " (Cancel to play Disc 1 for now)";
+        }
+        static SDL_DialogFileFilter filter{"CUE sheets", "cue"};
+        const auto props = SDL_CreateProperties();
+        if (!props || !SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, window_.get()) ||
+            !SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, &filter) ||
+            !SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 1) ||
+            !SDL_SetBooleanProperty(props, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, many) ||
+            !SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str())) {
+            if (props) SDL_DestroyProperties(props);
+            pending_.reset();
+            check(false, "Could not prepare the disc picker");
+        }
+        SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, selected_disc,
+            new std::shared_ptr<Selection>(pending_), props);
+        SDL_DestroyProperties(props);
+#endif
     }
 
     void finish_selection()
     {
         if (!pending_ || !pending_->ready.load(std::memory_order_acquire)) return;
         auto selection = std::move(pending_);
+        const bool cancelled = selection->paths.empty();
         try {
             if (!selection->error.empty()) throw std::runtime_error(selection->error);
-            if (selection->paths.empty()) return;
-            if (selection->purpose == DiscSelection::open_media) {
+            if (selection->purpose == DiscSelection::setup_other) {
+                const auto& first_pick = selection->number == 2 ? selection->choices.first : selection->choices.second;
+                selection->paths.push_back(first_pick);
                 open_discs(selection->paths);
+            } else if (cancelled) {
+                return;
+            } else if (selection->purpose == DiscSelection::open_media) {
+                open_discs(selection->paths, OpenMode::setup);
+            } else if (selection->purpose == DiscSelection::resume) {
+                auto& choices = selection->choices;
+                (selection->number == 1 ? choices.first : choices.second) = selection->paths.front();
+                resume_case(choices);
             } else if (selection->purpose == DiscSelection::story_trial && story_ && !story_playing() &&
                        story_->game.phase == story::Phase::office) {
                 auto* first = find_disc(media_, 1);
                 if (!first) throw std::runtime_error("Open Disc 1 to begin");
-                if (!find_disc(media_, 2)) attach_case_disc(*first, selection->paths.front(), 2);
+                if (!find_disc(media_, 2)) attach_case_disc(matching_disc(*first, selection->paths.front()));
                 story_choice(story::trial);
             } else if (selection->purpose == DiscSelection::start_trial && office_open_ && !interview_ && !showing_trial_opening()) {
                 auto* first = find_disc(media_, 1);
                 if (!first) throw std::runtime_error("Open Disc 1 to start the trial");
-                if (!find_disc(media_, 2)) attach_case_disc(*first, selection->paths.front(), 2);
+                if (!find_disc(media_, 2)) attach_case_disc(matching_disc(*first, selection->paths.front()));
                 start_trial_opening();
             } else if (selection->purpose == DiscSelection::submit_trial && closing_) {
                 auto* second = find_disc(media_, 2);
                 if (!second) throw std::runtime_error("Open Disc 2 to restore the courtroom");
-                if (!find_disc(media_, 1)) attach_case_disc(*second, selection->paths.front(), 1);
+                if (!find_disc(media_, 1)) attach_case_disc(matching_disc(*second, selection->paths.front()));
                 submit_trial();
             }
         } catch (const std::exception& error) {
             report(error);
+            if (!cancelled && !pending_ &&
+                selection->purpose != DiscSelection::resume)
+                choose_disc(selection->purpose, selection->number, selection->choices, true);
         }
     }
 
@@ -2770,6 +2907,9 @@ private:
         case Action::resume_case: resume_case(); break;
         case Action::browse: case Action::browse_tapes:
             browsing_tapes_ = command == Action::browse_tapes;
+            if (!browsing_tapes_ && media_.size() == 1 && media_.front()->number == 1 && !disc_paths_.second.empty()) {
+                if (auto other = locate_other_disc(*media_.front())) attach_case_disc(std::move(other));
+            }
             if (catalog().empty()) {
                 browsing_tapes_ = false;
                 status_ = "No matching movies on this disc";
@@ -3511,7 +3651,9 @@ private:
         } else if (movie_ || background_ || !scene_layers_.empty()) {
             render_video(stage);
         } else {
-            text(stage.x + 22, stage.y + 28, "Open a CUE sheet from the File menu or press Ctrl+O.");
+            text(stage.x + 22, stage.y + 28, "Choose File > Open discs or press Ctrl+O to set up your game.");
+            text(stage.x + 22, stage.y + 52, "Select both CUE sheets together or choose one disc at a time.");
+            text(stage.x + 22, stage.y + 76, "Your disc locations will be remembered.");
         }
 
         if (!story_layout_) {
@@ -3530,6 +3672,8 @@ private:
     Renderer renderer_{nullptr, SDL_DestroyRenderer};
     fs::path settings_file_;
     cue::ViewSettings settings_;
+    fs::path disc_file_;
+    cue::DiscPaths disc_paths_;
     cue::VideoFilter video_filter_;
     cue::VideoFrame original_frame_;
     Texture texture_{nullptr, SDL_DestroyTexture};
@@ -3599,11 +3743,13 @@ int main(int argc, char** argv)
         }
         const auto launch = arguments(argc, argv);
         const Sdl sdl(launch.snapshot.empty());
-        Player player(launch, user_file("view.ini"));
+        Player player(launch, user_file("view.ini"), launch.snapshot.empty() ? user_file("discs.ini") : fs::path{});
         if (!launch.disc.empty()) {
             const std::array paths{launch.disc, launch.additional_disc};
             player.open_discs(std::span{paths}.first(launch.additional_disc.empty() ? 1 : 2),
-                launch.movie.empty() && !launch.resume && !launch.asset);
+                launch.movie.empty() && !launch.resume && !launch.asset ? OpenMode::play : OpenMode::preview);
+        } else if (!launch.resume) {
+            player.open_saved_discs();
         }
         if (launch.resume) player.resume_case();
         if (launch.asset) player.preview_asset(*launch.asset, !launch.snapshot.empty());

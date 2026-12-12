@@ -12,7 +12,7 @@ A native C++20 and SDL3 player for the original two English **In the 1st Degree*
 
 1. Get the Windows x64 ZIP or Debian 13 amd64 package from [Releases](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/releases). For development builds, open a successful [Actions run](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/actions/workflows/build.yml) and download the artifact for your system.
 2. On Windows, extract the player ZIP and open `InThe1stDegreeEnhanced.exe` in the extracted folder. Keep its DLLs and `soundfonts` folder together. On Debian, run `sudo apt install ./inthe1stdegreeenhanced_*_amd64.deb` in the download folder and launch it from Games.
-3. Keep both CUEs beside the image files they name. Choose **File → Open CUE** and select `1STDEGREE1.cue`. The player looks for `1STDEGREE2.cue` in the same folder when you go to trial. You can also open both together.
+3. Keep each CUE beside the image it names. On first launch, select both CUEs or just `1STDEGREE1.cue`. The player finds `1STDEGREE2.cue` beside it or lets you choose it from another folder. It remembers both locations and loads Disc 2 automatically at trial. Use **File → Open discs** to change them.
 4. Choose **Start new game** for the introduction or **Skip to office** to begin investigating.
 
 The player starts with **AI 2x** and **Denoise AI** enabled. Choose **Original**, **Soft** or **AI 2x** under **View**, even while paused. The game remembers your filter, denoising and fullscreen choices across launches. AI 2x runs offline with a bundled shader and falls back to Soft when OpenGL 3.3 or floating-point render targets are unavailable.
