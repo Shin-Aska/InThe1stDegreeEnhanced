@@ -6,6 +6,7 @@
 #include "mohawk.hpp"
 #include "sha256.hpp"
 #include "story_screen.hpp"
+#include "video_filter.hpp"
 
 #include <SDL3/SDL.h>
 #ifndef IN1D_STORY_TEST
@@ -239,6 +240,8 @@ struct Launch {
     std::optional<AssetReference> asset;
     std::string snapshot;
     double time = 0;
+    cue::VideoMode video = cue::VideoMode::original;
+    bool denoise = true;
     bool raw = false;
     bool resume = false;
 };
@@ -250,6 +253,8 @@ void usage(std::ostream& out)
            "  --resume                       Resume the saved case\n"
            "  --case-file <save>             Use this path for Save and Resume Case\n"
            "  --soundfont <bank.sf2>         Override the bundled General MIDI bank\n"
+           "  --video <original|soft|ai>     Select a movie filter for this session\n"
+           "  --no-denoise                   Disable noise reduction before AI 2x\n"
            "  --asset <disc-number> <id>     Preview an ASET sequence\n"
            "  --scene <archive.mhk> <tBMP> <tPAL> <x> <y> <width> <height>\n"
            "  --raw                         Show the movie without its tape scene\n"
@@ -285,6 +290,14 @@ Launch arguments(int argc, char** argv)
             launch.soundfont = next();
             if (!fs::is_regular_file(path_from_utf8(launch.soundfont)))
                 throw std::runtime_error("SoundFont file not found: " + launch.soundfont);
+        } else if (arg == "--video") {
+            const auto value = next();
+            if (value == "original") launch.video = cue::VideoMode::original;
+            else if (value == "soft") launch.video = cue::VideoMode::soft;
+            else if (value == "ai") launch.video = cue::VideoMode::ai;
+            else throw std::runtime_error("Expected original, soft or ai for --video");
+        } else if (arg == "--no-denoise") {
+            launch.denoise = false;
         } else if (arg == "--resume") {
             launch.resume = true;
         } else if (arg == "--asset" && !launch.asset) {
@@ -514,7 +527,8 @@ void SDLCALL selected_disc(void* userdata, const char* const* files, int)
     result.ready.store(true, std::memory_order_release);
 }
 
-enum class Action { open_disc, new_case, save_case, resume_case, browse, browse_tapes, quit, play_pause, restart, office, interviews, courtroom, fullscreen };
+enum class Action { open_disc, new_case, save_case, resume_case, browse, browse_tapes, quit, play_pause, restart,
+                    office, interviews, courtroom, fullscreen, original, soft, ai, denoise };
 
 struct Item { const char* title; const char* shortcut; Action action; };
 constexpr Item file_items[]{{"Open CUE...", "Ctrl+O", Action::open_disc}, {"Browse movies", "M", Action::browse},
@@ -522,7 +536,9 @@ constexpr Item file_items[]{{"Open CUE...", "Ctrl+O", Action::open_disc}, {"Brow
     {"Resume case", "Ctrl+L", Action::resume_case}, {"New case", "Ctrl+N", Action::new_case}, {"Quit", "", Action::quit}};
 constexpr Item playback_items[]{{"Play / Pause", "Space", Action::play_pause}, {"Restart", "R", Action::restart}};
 constexpr Item view_items[]{{"Office", "F2", Action::office}, {"Interviews", "F3", Action::interviews},
-    {"Courtroom", "F4", Action::courtroom}, {"Fullscreen", "F11", Action::fullscreen}};
+    {"Courtroom", "F4", Action::courtroom}, {"Fullscreen", "F11", Action::fullscreen},
+    {"Original", "", Action::original}, {"Soft", "", Action::soft}, {"AI 2x", "", Action::ai},
+    {"Denoise AI", "", Action::denoise}};
 
 struct Menu { const char* title; SDL_FRect tab; std::span<const Item> items; };
 constexpr std::array menus{
@@ -559,6 +575,8 @@ public:
         check(SDL_SetWindowMinimumSize(window_.get(), 640, 416), "Could not set the minimum window size");
         check(SDL_SetRenderLogicalPresentation(renderer_.get(), static_cast<int>(canvas_width), static_cast<int>(canvas_height),
             SDL_LOGICAL_PRESENTATION_LETTERBOX), "Could not set the playback canvas");
+        video_filter_.denoise = launch.denoise;
+        video_filter_.select(launch.video);
     }
 
     void open_discs(std::span<const fs::path> paths, bool enter_office = true)
@@ -725,6 +743,7 @@ public:
     void snapshot(double at, const std::string& path)
     {
         if (movie_) {
+            std::optional<cue::VideoFrame> selected;
             while (frames_.empty() || frames_.front().seconds <= at) {
                 if (frames_.empty()) {
                     if (end_) break;
@@ -732,10 +751,11 @@ public:
                     end_ = !movie_->advance(frames_, samples_);
                     continue;
                 }
-                upload(frames_.front());
+                selected = std::move(frames_.front());
                 frames_.pop_front();
             }
-            if (!texture_ && !frames_.empty()) upload(frames_.front());
+            if (selected) upload(std::move(*selected));
+            else if (!texture_ && !frames_.empty()) upload(frames_.front());
             if (!texture_) throw std::runtime_error("The movie contains no video frames");
         } else if (!office_open_ && !interview_ && !scene_sequence_ && !on_verdict_screen()) {
             throw std::runtime_error("Open a case or select a movie before capturing a frame");
@@ -1187,6 +1207,7 @@ private:
         const auto& backdrop = cue.step.layers.front();
         // Only replace the picture. The prompt still owns the audio and clock.
         texture_.reset();
+        original_frame_ = {};
         background_.reset();
         scene_layers_.clear();
         story_layers_.clear();
@@ -1688,7 +1709,8 @@ private:
         } else if (texture_ || background_ || !scene_layers_.empty()) {
             // Preserve the authored pixel grid even for 632/648-wide backgrounds.
             const auto size = !scene_layers_.empty() ? scene_layer_size_ :
-                background_ ? SDL_Point{background_->w, background_->h} : SDL_Point{texture_->w, texture_->h};
+                background_ ? SDL_Point{background_->w, background_->h} :
+                SDL_Point{original_frame_.width, original_frame_.height};
             render_video({float(story_origin_.x), 40.f + story_origin_.y, float(size.x), float(size.y)});
         } else if (!story_layers_.empty()) {
             for (const auto& layer : story_layers_) {
@@ -2583,6 +2605,7 @@ private:
         audio_.reset();
         movie_.reset();
         texture_.reset();
+        original_frame_ = {};
         frames_.clear();
         movie_path_.clear();
         movie_composition_.reset();
@@ -2608,8 +2631,15 @@ private:
         }
     }
 
-    void upload(const cue::VideoFrame& frame)
+    void upload(cue::VideoFrame frame)
     {
+        original_frame_ = std::move(frame);
+        refresh_video();
+    }
+
+    void refresh_video()
+    {
+        const auto& frame = video_filter_.apply(original_frame_);
         if (!texture_ || texture_->w != frame.width || texture_->h != frame.height) {
             texture_.reset(SDL_CreateTexture(renderer_.get(), SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, frame.width, frame.height));
             check(texture_ != nullptr, "Could not create the movie texture");
@@ -2681,7 +2711,7 @@ private:
             newest = std::move(frames_.front());
             frames_.pop_front();
         }
-        if (newest) upload(*newest);
+        if (newest) upload(std::move(*newest));
     }
 
     void playback()
@@ -2787,6 +2817,22 @@ private:
             break;
         case Action::fullscreen:
             check(SDL_SetWindowFullscreen(window_.get(), !(SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_FULLSCREEN)), "Could not switch fullscreen");
+            break;
+        case Action::original: case Action::soft: case Action::ai: {
+            const auto mode = command == Action::original ? cue::VideoMode::original :
+                              command == Action::soft ? cue::VideoMode::soft : cue::VideoMode::ai;
+            if (mode == video_filter_.mode()) break;
+            // First shader compilation can take longer than a video frame.
+            const bool resume = playing_ && mode == cue::VideoMode::ai;
+            if (resume) set_playing(false);
+            video_filter_.select(mode);
+            if (texture_) refresh_video();
+            if (resume) set_playing(true);
+            break;
+        }
+        case Action::denoise:
+            video_filter_.denoise = !video_filter_.denoise;
+            if (texture_ && video_filter_.mode() == cue::VideoMode::ai) refresh_video();
             break;
         }
     }
@@ -3379,7 +3425,8 @@ private:
             const auto& item = items[i];
             const float y = box.y + menu_padding + i*menu_row_height;
             const bool hot = menu_row_ == i;
-            if (item.action == Action::save_case || item.action == Action::quit || item.action == Action::fullscreen)
+            if (item.action == Action::save_case || item.action == Action::quit || item.action == Action::fullscreen ||
+                item.action == Action::original)
                 fill_rect({box.x+12, y-1, box.w-24, 1}, {83,49,20,255});
             if (hot) {
                 fill_rect({box.x+2, y, box.w-4, menu_row_height-1}, {6,49,78,255});
@@ -3389,8 +3436,15 @@ private:
             bar_text(box.x+24, y+6, item.title, hot ? bar_white : bar_gold);
             const float right = box.x + box.w - 13;
             const auto ink = hot ? bar_gold : bar_amber;
-            if (story_) story_->menu_shortcut(right, y+6, item.shortcut, ink);
-            else bar_text(right-bar_width(item.shortcut), y+6, item.shortcut, ink);
+            std::string_view value = item.shortcut;
+            const auto mode = video_filter_.mode();
+            if ((item.action == Action::original && mode == cue::VideoMode::original) ||
+                (item.action == Action::soft && mode == cue::VideoMode::soft) ||
+                (item.action == Action::ai && mode == cue::VideoMode::ai)) value = "Active";
+            if (item.action == Action::ai && video_filter_.ai_unavailable()) value = "N/A";
+            if (item.action == Action::denoise) value = video_filter_.denoise ? "On" : "Off";
+            if (story_) story_->menu_shortcut(right, y+6, value, ink);
+            else bar_text(right-bar_width(value), y+6, value, ink);
         }
     }
 
@@ -3453,6 +3507,8 @@ private:
 
     Window window_{nullptr, SDL_DestroyWindow};
     Renderer renderer_{nullptr, SDL_DestroyRenderer};
+    cue::VideoFilter video_filter_;
+    cue::VideoFrame original_frame_;
     Texture texture_{nullptr, SDL_DestroyTexture};
     Texture background_{nullptr, SDL_DestroyTexture};
     std::vector<SceneLayer> scene_layers_;

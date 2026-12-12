@@ -386,6 +386,30 @@ struct StoryDriver {
             player.fill();
             player.present_frames(5.1);
         } while (!player.end_ && player.frames_.empty());
+        const auto timestamp = player.shown_time_;
+        const auto running = player.playing_;
+        player.set_playing(false);
+        const auto paused = player.playhead();
+        key(SDLK_V, SDL_KMOD_ALT);
+        key(SDLK_END);
+        key(SDLK_UP);
+        key(SDLK_UP);
+        key(SDLK_RETURN);
+        require(player.video_filter_.mode() == cue::VideoMode::soft &&
+                player.texture_->w == 512 && player.texture_->h == 384, "Soft did not refresh paused frame");
+        inspect("ruby-street-soft");
+        key(SDLK_V, SDL_KMOD_ALT);
+        key(SDLK_END);
+        key(SDLK_RETURN);
+        require(!player.video_filter_.denoise && player.video_filter_.mode() == cue::VideoMode::soft,
+                "Toggling Denoise AI changed the filter");
+        player.action(Action::denoise);
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 310, 20);
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 310, menu_height + menu_padding + 4.5f*menu_row_height);
+        require(player.video_filter_.mode() == cue::VideoMode::original && player.texture_->w == 256 &&
+                player.texture_->h == 192 && player.shown_time_ == timestamp && player.playhead() == paused &&
+                !player.playing_, "Original did not restore the same paused frame");
+        player.set_playing(running);
         inspect("ruby-street");
         auto* renderer = player.renderer_.get();
         SDL_FRect view;

@@ -25,6 +25,9 @@ with tempfile.TemporaryDirectory() as folder:
 
     help_result = launch("--help")
     assert help_result.returncode == 0 and b"--with-cue" in help_result.stdout, help_result
+    assert b"--video" in help_result.stdout and b"--no-denoise" in help_result.stdout
+    invalid = launch("--video", "unknown")
+    assert invalid.returncode == 1 and b"original, soft or ai" in invalid.stderr, invalid
     # Opening the image happens after SDL creates its hidden window and software renderer.
     bad_cue = Path(folder) / "broken.cue"
     bad_cue.write_text("REM empty disc\n", encoding="ascii")

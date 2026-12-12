@@ -42,6 +42,7 @@ else()
 endif()
 
 install(FILES LICENSE THIRD_PARTY.md docs/playing.md docs/disc-profile.md DESTINATION "${docs}")
+install(FILES third_party/fsrcnnx/COPYING.LESSER DESTINATION "${docs}/licenses" RENAME FSRCNNX.txt)
 if(IN1D_BUNDLE_GENERALUSER)
     install(FILES "${in1d_soundfont}" "${in1d_bank_license}" DESTINATION "${data}/soundfonts")
 endif()

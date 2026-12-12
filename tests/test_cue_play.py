@@ -23,6 +23,8 @@ def read_bitmap(path):
 
 def snapshot(exe, cue, movie, time, path, *options):
     env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software")
+    if "--video" not in options:
+        options = ("--video", "original", *options)
     result = subprocess.run([exe, cue, movie, *options, "--at", str(time), "--snapshot", path],
                             check=True, capture_output=True, text=True, env=env, timeout=45)
     assert movie in result.stdout and "bytes read through the CUE" in result.stdout, result.stdout
@@ -48,10 +50,14 @@ def verify_tape(exe, cues, work):
     top = int((stage_y + 48 * scale) * height / 520)
     bottom = int((stage_y + 288 * scale) * height / 520 + 1)
     lower_changes = 0
+    soft = snapshot(exe, disc, clip, 6, work / "soft.bmp", "--video", "soft")
+    assert soft[:3] == first[:3] and soft[3] != early, "Soft did not change the picture"
     for y, (before, after) in enumerate(zip(early, second[3])):
+        filtered = soft[3][y]
         if not top <= y < bottom:
-            assert before == after, f"Tape pixels spilled into scene row {y}"
+            assert before == after == filtered, f"Tape pixels spilled into scene row {y}"
             continue
+        assert before[:left*step] == filtered[:left*step] and before[right*step:] == filtered[right*step:], y
         assert before[:left*step] == after[:left*step] and before[right*step:] == after[right*step:], y
         if y >= top + 5 * (bottom - top) // 6:
             lower_changes += sum(before[x:x+3] != after[x:x+3] for x in range(left*step, right*step, step))
@@ -112,24 +118,28 @@ def verify_closing_news(exe, cues, work):
 def verify_scene_edges(exe, cues, work):
     env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software")
 
-    def frame(disc, asset, movie):
+    def frame(disc, asset, movie, size, mode):
         path = work / f"scene-{disc}-{asset}.bmp"
-        result = subprocess.run([exe, cues / f"1STDEGREE{disc}.cue", "--asset", str(disc), str(asset), "--snapshot", path],
+        result = subprocess.run([exe, cues / f"1STDEGREE{disc}.cue", "--asset", str(disc), str(asset),
+                                 "--video", mode, "--snapshot", path],
                                 capture_output=True, text=True, env=env, timeout=45)
         assert result.returncode == 0, result.stderr
-        assert movie in result.stdout and "bytes read through the CUE" in result.stdout, result.stdout
+        scale = 1 if mode == "original" else 2
+        expected = f"{movie} | {size[0]*scale}x{size[1]*scale}"
+        assert expected in result.stdout and "bytes read through the CUE" in result.stdout, result.stdout
         return read_bitmap(path)
 
-    width, height, step, rows = frame(2, 229, "MOVIES2/NEWSNIS2/229.MOV | 256x192")
-    # The news clip fades in from black. The story test checks a lit frame.
-    assert rows[round(75 * height / 520)][round(140 * width / 800) * step:][:3] == bytes(3)
-    assert rows[round(320 * height / 520)][round(600 * width / 800) * step:][:3] == bytes(3)
+    for mode in ("original", "soft"):
+        width, height, step, rows = frame(2, 229, "MOVIES2/NEWSNIS2/229.MOV", (256, 192), mode)
+        # The news clip fades in from black. The story test checks a lit frame.
+        assert rows[round(75 * height / 520)][round(140 * width / 800) * step:][:3] == bytes(3)
+        assert rows[round(320 * height / 520)][round(600 * width / 800) * step:][:3] == bytes(3)
 
-    width, height, step, rows = frame(1, 3041, "MOVIES1/SQLETTER/SA0041.MOV | 240x312")
-    # Its final video row extends below the 640 × 320 backdrop and needs clipping.
-    below = round((72 + 320 * 1.2) * height / 520)
-    start, stop = (round(x * width / 800) * step for x in (340, 540))
-    assert all(rows[below][x:x+3] == bytes((12, 8, 5)) for x in range(start, stop, step))
+        width, height, step, rows = frame(1, 3041, "MOVIES1/SQLETTER/SA0041.MOV", (240, 312), mode)
+        # Its final video row extends below the 640 × 320 backdrop and needs clipping.
+        below = round((72 + 320 * 1.2) * height / 520)
+        start, stop = (round(x * width / 800) * step for x in (340, 540))
+        assert all(rows[below][x:x+3] == bytes((12, 8, 5)) for x in range(start, stop, step))
 
 
 def verify_paired_discs(exe, cues, work):

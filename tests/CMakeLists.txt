@@ -9,6 +9,11 @@ add_test(NAME cue-play.checkpoint-write COMMAND test-case-checkpoint "${CMAKE_CU
 add_executable(test-courtroom-rules test_courtroom_rules.cpp)
 target_link_libraries(test-courtroom-rules PRIVATE cue_runtime)
 add_test(NAME cue-play.courtroom-rules COMMAND test-courtroom-rules)
+add_executable(test-video-filter test_video_filter.cpp)
+target_link_libraries(test-video-filter PRIVATE cue_runtime)
+add_dependencies(test-video-filter cue-play)
+add_test(NAME cue-play.video-filter COMMAND test-video-filter)
+set_tests_properties(cue-play.video-filter PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 
 set(DISC_INSPECT_CUE_DIR "" CACHE PATH "Directory containing the two original CUE sheets")
 if(NOT DISC_INSPECT_CUE_DIR)

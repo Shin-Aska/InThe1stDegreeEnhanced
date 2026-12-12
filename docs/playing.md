@@ -11,6 +11,17 @@ Choose **File → Open CUE** and select `1STDEGREE1.cue`. You can also select bo
 
 After 90 seconds the title starts the introduction automatically. Skip it to return to the title. Only **Start new game** continues through the introduction into the office.
 
+## Movie picture
+
+Open **View** to change the filter for all movies, including the office TV. Menus, still artwork and documents keep their original rendering. Press Space to pause and compare the same frame.
+
+* **Original** uses the game's usual linear scaling.
+* **Soft** smooths small color variations and doubles the picture with a cubic filter.
+* **AI 2x** runs the bundled FSRCNNX neural network locally. It doubles the width and height of each new video frame. If OpenGL 3.3 or floating-point render targets are unavailable, the player uses Soft.
+* **Denoise AI** smooths the source before neural upscaling. Turn it off to compare fine detail. It affects only AI 2x.
+
+For a single session, add `--video original`, `--video soft` or `--video ai` to the launch command. Add `--no-denoise` to disable noise reduction temporarily.
+
 ## Investigate and try the case
 
 1. Open **Witnesses**, choose a person, then a topic. Select a speaker to preview a question. The choices stay visible, so you can switch previews or click the question text to ask it. Listening to a full preview avoids hearing the same question twice. Return to Witnesses to change interviewees.

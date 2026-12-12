@@ -32,8 +32,15 @@ target_link_libraries(disc_case PUBLIC disc_image)
 add_library(cue_midi STATIC src/cue_midi.cpp)
 target_include_directories(cue_midi SYSTEM PUBLIC "${FLUIDSYNTH_INCLUDE_DIR}")
 target_link_libraries(cue_midi PRIVATE "${FLUIDSYNTH_LIBRARY}" SDL3::SDL3)
+set(fsrcnnx "${PROJECT_SOURCE_DIR}/third_party/fsrcnnx/FSRCNNX_x2_8-0-4-1.glsl")
+set(embed_shader "${PROJECT_SOURCE_DIR}/tools/embed_fsrcnnx.py")
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fsrcnnx.inc"
+    COMMAND Python3::Interpreter "${embed_shader}" "${fsrcnnx}" "${CMAKE_CURRENT_BINARY_DIR}/fsrcnnx.inc"
+    DEPENDS "${embed_shader}" "${fsrcnnx}" VERBATIM)
 add_library(cue_runtime STATIC src/cue_movie.cpp src/quicktime_edits.cpp src/story_screen.cpp
-    src/case_checkpoint.cpp src/courtroom_rules.cpp)
+    src/case_checkpoint.cpp src/courtroom_rules.cpp src/video_filter.cpp src/neural_upscale.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/fsrcnnx.inc")
+target_include_directories(cue_runtime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(cue_runtime SYSTEM PUBLIC "${FFMPEG_INCLUDE_DIR}")
 target_link_libraries(cue_runtime PUBLIC SDL3::SDL3 disc_case cue_midi ${FFMPEG_LIBRARIES})
 
