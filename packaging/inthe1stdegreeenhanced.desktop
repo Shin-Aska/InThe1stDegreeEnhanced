@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=In the 1st Degree Enhanced
+Comment=Open the original courtroom game discs
+Exec=inthe1stdegreeenhanced
+Icon=inthe1stdegreeenhanced
+Categories=Game;AdventureGame;
+Terminal=false

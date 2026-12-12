@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Smoke test the actual player and all generated icon sizes without game data."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from PIL import Image
+
+player, icons = map(Path, sys.argv[1:])
+with Image.open(icons / "inthe1stdegree.ico") as icon:
+    sizes = {16, 20, 24, 32, 40, 48, 64, 128, 256}
+    assert icon.ico.sizes() == {(s, s) for s in sizes}
+    for size in sizes:
+        icon.ico.getimage((size, size)).load()
+    with Image.open(icons / "inthe1stdegree.png") as png:
+        assert png.size == (256, 256)
+        assert png.convert("RGBA").tobytes() == icon.convert("RGBA").tobytes()
+
+env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy", SDL_RENDER_DRIVER="software")
+with tempfile.TemporaryDirectory() as folder:
+    def launch(*args):
+        return subprocess.run([player, *args], env=env, cwd=folder, capture_output=True, timeout=20)
+
+    help_result = launch("--help")
+    assert help_result.returncode == 0 and b"--with-cue" in help_result.stdout, help_result
+    # Opening the image happens after SDL creates its hidden window and software renderer.
+    bad_cue = Path(folder) / "broken.cue"
+    bad_cue.write_text("REM empty disc\n", encoding="ascii")
+    failure = launch(bad_cue, "--snapshot", "unexpected.bmp")
+    assert failure.returncode == 1, failure
+    assert b"CUE sheet must contain FILE, TRACK, and INDEX 01" in failure.stderr, failure
+    assert not (Path(folder) / "unexpected.bmp").exists()

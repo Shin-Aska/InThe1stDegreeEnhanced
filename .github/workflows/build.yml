@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Build and package
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install the icon tools
+        run: python -m pip install -r tools/requirements.txt
+      - name: Build dependencies and player, test and package
+        run: ./tools/build-windows.ps1
+      - name: Verify the packaged application and collect sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory dist | Out-Null
+          $zip = Get-Item build/packages/*.zip
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath build/check
+          $app = @(Get-ChildItem build/check -Recurse -Filter InThe1stDegreeEnhanced.exe)
+          if ($app.Count -ne 1 -or $app.VersionInfo.ProductName -ne 'In the 1st Degree Enhanced') {
+            throw 'Missing application or version resource'
+          }
+          python tests/test_startup.py $app.FullName build/artwork
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item $zip.FullName dist
+          git archive --format=zip --prefix=InThe1stDegreeEnhanced/ --output=dist/InThe1stDegreeEnhanced-source.zip HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path build/deps/archives/*.tar.gz, build/deps/archives/*.tar.xz -CompressionLevel NoCompression -DestinationPath dist/Windows-library-sources.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Windows-x64
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    name: Debian 13 amd64
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 25
+    steps:
+      - name: Install build and packaging tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential cmake ninja-build dpkg-dev file python3-venv \
+            libsdl3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libfluidsynth-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure and build
+        run: |
+          python3 -m venv /tmp/icon-env
+          /tmp/icon-env/bin/pip install -r tools/requirements.txt
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/tmp/icon-env/bin/python
+          cmake --build build --parallel 4
+      - name: Test and check the Debian package
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error
+          cpack --config build/CPackConfig.cmake -B build/packages
+          dpkg-deb -x build/packages/*.deb build/check
+          /tmp/icon-env/bin/python tests/test_startup.py "$PWD/build/check/usr/bin/inthe1stdegreeenhanced" build/artwork
+          test -s build/check/usr/share/icons/hicolor/256x256/apps/inthe1stdegreeenhanced.png
+          test -s build/check/usr/share/applications/inthe1stdegreeenhanced.desktop
+          mkdir dist
+          cp build/packages/*.deb dist/
+          git -c safe.directory="$PWD" archive --format=zip --prefix=InThe1stDegreeEnhanced/ --output=dist/InThe1stDegreeEnhanced-source.zip HEAD
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Debian-13-amd64
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Draft a tagged release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - name: Check version, verify sources and prepare checksums
+        run: |
+          set -eu
+          mkdir dist
+          cp artifacts/Windows-x64/*.zip artifacts/Debian-13-amd64/*.deb dist/
+          unzip -q artifacts/Windows-x64/InThe1stDegreeEnhanced-source.zip -d windows-src
+          unzip -q artifacts/Debian-13-amd64/InThe1stDegreeEnhanced-source.zip -d linux-src
+          diff -qr windows-src linux-src
+          version="${GITHUB_REF_NAME#v}"
+          test -s "dist/InThe1stDegreeEnhanced-${version}-Windows-x64.zip"
+          test -s "dist/inthe1stdegreeenhanced_${version}_amd64.deb"
+          cd dist
+          sha256sum *.deb *.zip > SHA256SUMS
+      - name: Attach tested builds and matching sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "In the 1st Degree Enhanced $GITHUB_REF_NAME" \
+            --notes "Supply both original English game discs. Player source and Windows library sources are attached. See THIRD_PARTY.md for licensing." \
+            dist/*

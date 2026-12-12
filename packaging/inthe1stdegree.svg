@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="A golden one and degree sign above a suspension bridge at night">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#101831"/><stop offset=".48" stop-color="#053566"/>
+      <stop offset=".75" stop-color="#117db1"/><stop offset="1" stop-color="#040b21"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".25" y2="1">
+      <stop stop-color="#fff7c1"/><stop offset=".38" stop-color="#ffdf71"/>
+      <stop offset="1" stop-color="#ff921e"/>
+    </linearGradient>
+    <linearGradient id="vermilion" x2=".16" y2="1">
+      <stop stop-color="#ff9b40"/><stop offset=".42" stop-color="#ff5420"/><stop offset="1" stop-color="#bd260d"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="4" y="4" width="248" height="248" rx="51"/></clipPath>
+    <path id="one" d="M61 78 115 33H147V155H170V179H78V155H107V77L79 99Z"/>
+    <g id="mark">
+      <use href="#one"/>
+      <path fill-rule="evenodd" d="M190 33a28 28 0 1 1 0 56 28 28 0 1 1 0-56m0 15a13 13 0 1 0 0 26 13 13 0 1 0 0-26"/>
+    </g>
+    <g id="cables" fill="none">
+      <path d="M-3 174Q26 165 47 115Q128 211 209 115Q232 166 259 174" stroke-width="5"/>
+      <path d="M15 165v27M30 150v42M65 134v58M84 149v43M103 158v34M122 163v29M141 162v30M160 156v36M179 144v48M194 131v61M226 150v42M241 165v27" stroke-width="2.5"/>
+    </g>
+    <path id="tower" fill-rule="evenodd" d="M34 214l3-109h7v6h6v-6h7l3 109h-9l-1-16h-6l-1 16zm10-95v17h6v-17zm0 24v17h6v-17zm0 24v18h6v-18z"/>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="256" height="256" fill="url(#sky)"/>
+    <path d="M0 197v-29l29-15 36 17 23-5 62 12 56-19 17 5 33-15v49" fill="#072750"/>
+    <path d="M0 185h256v71H0z" fill="#06152c"/>
+    <use href="#cables" stroke="#ed5527"/>
+    <use href="#mark" transform="translate(5 7)" fill="#07122b"/>
+    <use href="#mark" transform="translate(3 5)" fill="#cd4a0a"/>
+    <use href="#mark" fill="url(#gold)"/>
+    <path d="m62 78 53-45h32l-5 5h-25L65 82zm16 77h29l-5 4H78zm64 0h28v4h-23z" fill="#fffbd4" opacity=".86"/>
+    <path d="M0 188h256v10H0z" fill="#a32512"/>
+    <path d="M0 186h256v6H0z" fill="#ff7932"/>
+    <g fill="url(#vermilion)"><use href="#tower"/><use href="#tower" x="162"/></g>
+    <path d="M36 108h7m8 0h7m140 0h7m8 0h7" stroke="#ffe18a" stroke-width="4"/>
+    <path d="M10 207h19m29 0h44m14 0h59m9 0h13m25 0h24m-219 13h43m71 1h29m7 0h43m-122 13h38m49-1h13" stroke="#187cac" stroke-width="4"/>
+    <path d="M97 208h50m-64 9h45m-24 9h51m-31 9h15" stroke="#ffb64c" stroke-width="4"/>
+    <rect x="5.5" y="5.5" width="245" height="245" rx="50" fill="none" stroke="#b7e4ff" stroke-opacity=".22" stroke-width="3"/>
+  </g>
+</svg>

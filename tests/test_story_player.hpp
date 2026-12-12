@@ -1,0 +1,743 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Compiled only into test-story-player, in the player's translation unit.
+// Exercise the real SDL event handler and both renderers' coordinate mapping.
+#include "story_routes.hpp"
+
+namespace {
+struct StoryDriver {
+    using A = story::Action;
+    using Id = story::Id;
+    Player& player;
+    fs::path output;
+    bool capture;
+
+    void require(bool ok, std::string why)
+    {
+        if (!ok) throw std::runtime_error(why + " [" + player.status_ + "]");
+    }
+
+    void inspect(std::string name)
+    {
+        player.render();
+        if (!capture) return;
+        const auto path = (output / (name + ".bmp")).string();
+        const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> pixels(
+            SDL_RenderReadPixels(player.renderer_.get(), nullptr), SDL_DestroySurface);
+        require(pixels && SDL_SaveBMP(pixels.get(), path.c_str()), "Snapshot failed");
+    }
+
+    void music(Id expected)
+    {
+        if (!SDL_WasInit(SDL_INIT_AUDIO)) return;
+        const auto current = player.music_ ? player.music_->resource : 0;
+        require(current == expected, "Expected music " + std::to_string(expected) + ", got " + std::to_string(current));
+    }
+
+    void pointer(SDL_EventType type, float x, float y)
+    {
+        SDL_Event event{};
+        event.type = type;
+        float sx, sy;
+        require(SDL_RenderCoordinatesToWindow(player.renderer_.get(), x, y, &sx, &sy), "Mouse mapping failed");
+        const auto window = SDL_GetWindowID(player.window_.get());
+        if (type == SDL_EVENT_MOUSE_MOTION) {
+            event.motion.windowID = window;
+            event.motion.x = sx;
+            event.motion.y = sy;
+        } else {
+            event.button.windowID = window;
+            event.button.button = SDL_BUTTON_LEFT;
+            event.button.x = sx;
+            event.button.y = sy;
+        }
+        player.handle(event);
+        if (type == SDL_EVENT_MOUSE_BUTTON_UP)
+            require(std::abs(event.button.x - x) < 1 && std::abs(event.button.y - y) < 1, "Mouse coordinates did not round trip");
+    }
+
+    void click(A action, Id value = 0)
+    {
+        player.render();
+        auto& screen = player.story_.value();
+        for (auto b : screen.buttons) {
+            if (b.action != action || b.value != value) continue;
+            pointer(SDL_EVENT_MOUSE_BUTTON_UP, b.area.x + b.area.w/2, b.area.y + b.area.h/2);
+            return;
+        }
+        throw std::runtime_error("Button unavailable " + std::to_string(int(action)) + "/" + std::to_string(value) +
+                                 " [" + player.status_ + "]");
+    }
+
+    void target(float x, float y, A action, Id id)
+    {
+        const auto& screen = *player.story_;
+        const auto i = screen.hit(x, y);
+        require(i >= 0 && screen.buttons[i].action == action && screen.buttons[i].value == id,
+                "Wrong control under pointer " + std::to_string(int(x)) + "/" + std::to_string(int(y)));
+    }
+
+    void key(SDL_Keycode key, SDL_Keymod mod = 0)
+    {
+        SDL_Event event{};
+        event.type = SDL_EVENT_KEY_DOWN;
+        event.key.key = key;
+        event.key.mod = mod;
+        player.handle(event);
+    }
+
+    // Advance only the test clock, decoding movie frames through the usual queue.
+    void finish()
+    {
+        for (int i = 0; i < 20000 && player.story_playing(); ++i) {
+            require(player.playing_, "Stalled scene");
+            const auto& s = *player.scene_sequence_;
+            const auto& cue = s.cues[s.current];
+            if (cue.asset == 5900 || cue.asset == 305 || cue.asset == 252) music(0);
+            if (cue.asset == 5657 && cue.step.suspend_music) {
+                music(0);
+                if (SDL_WasInit(SDL_INIT_AUDIO)) require(s.suspended_music == 1200, "Lost cross-examination theme");
+            }
+            if (cue.asset == 5657 && cue.step.movie && cue.step.movie->poster == 4034) music(1200);
+            player.paused_at_ += 3600;
+            if (player.audio_) SDL_ClearAudioStream(player.audio_.get());
+            player.playback();
+        }
+        require(!player.story_playing(), "Scene timed out");
+    }
+
+    void choose(Id c, bool decode = false)
+    {
+        auto& screen = *player.story_;
+        const auto old = screen.game.commands.size();
+        if (c == story::trial || c == story::rest || c == story::dismiss) {
+            const bool immediate = c == story::dismiss && screen.game.no_questions();
+            click(c == story::trial ? A::trial : c == story::rest ? A::rest : A::dismiss);
+            if (immediate) {
+                require(!screen.confirm && player.story_playing() && player.scene_sequence_->cues.front().asset == 344,
+                        "No Questions should leave immediately");
+            } else {
+                click(A::confirm);
+            }
+        } else {
+            if (c >= 2000) {
+                const auto t = screen.game.data->questions.at(c).topic;
+                if (screen.topic != t) click(A::topic, t);
+                if (c == 2003 || c == 2104 || c == 4028) inspect("question-" + std::to_string(c));
+            }
+            click(A::choose, c);
+        }
+        if (player.story_playing()) {
+            if (decode || capture) finish();
+            else key(SDLK_S);
+        }
+        require(screen.game.commands.size() == old+1 && screen.game.commands.back() == c, "Missed action " + std::to_string(c));
+    }
+
+    void route(std::span<const Id> commands)
+    {
+        for (Id id : commands) choose(id, id == 2104 || id == 4028 || id == 4044);
+    }
+
+    void checkpoint()
+    {
+        const auto copy = player.story_->game;
+        key(SDLK_S, SDL_KMOD_CTRL);
+        require(player.status_ == "Case saved", "Could not save case");
+        key(SDLK_L, SDL_KMOD_CTRL);
+        const auto& restored = player.story_->game;
+        require(player.status_ == "Case resumed" && restored.score == copy.score && restored.values == copy.values &&
+                restored.current == copy.current && restored.commands == copy.commands && restored.phase == copy.phase &&
+                restored.ending == copy.ending && restored.active == copy.active && restored.promises == copy.promises &&
+                restored.ruby_answers == copy.ruby_answers &&
+                restored.directed_acquittal == copy.directed_acquittal &&
+                restored.defense_questioned == copy.defense_questioned, "Saved case changed on reload");
+    }
+
+    void read_reports()
+    {
+        const auto save = player.case_file_;
+        player.case_file_ = output / "report.save";
+        const auto at = [&](int expected) {
+            require(player.office_->document && player.office_->document_y == expected,
+                    "Expected report offset " + std::to_string(expected));
+        };
+        require(player.office_->catalog.documents.size() == 11, "Document catalog changed");
+        for (Id i = 0; i < 11; ++i) {
+            click(A::document, i);
+            at(0);
+            const auto id = player.office_->document_id;
+            const int limit = id < 357 ? 0 : id == 359 ? 259 : 285;
+            const auto bar = player.document_bar();
+            require(bar.limit == limit && bar.track.y == 100 && bar.track.h == 360 &&
+                    player.office_->document->w == 618 && player.document_view_height() == 472,
+                    "Incorrect report geometry for " + std::to_string(id));
+            if (limit) {
+                if (id == 357) inspect("report-top");
+                pointer(SDL_EVENT_MOUSE_BUTTON_DOWN, 632, 468);
+                at(10);
+                require(player.office_->scroll_press.has_value(), "Missing scroll press");
+                const auto when = player.office_->scroll_press->repeat_at;
+                player.poll_document(when - 1);
+                at(10);
+                player.poll_document(when);
+                at(20);
+                player.poll_document(when + 50);
+                at(30);
+                pointer(SDL_EVENT_MOUSE_BUTTON_UP, 632, 468);
+                require(!player.office_->scroll_press, "Scroll press outlived release");
+                key(SDLK_PAGEDOWN);
+                at(limit);
+                key(SDLK_UP);
+                at(limit / 10 * 10);
+                key(SDLK_DOWN);
+                at(limit);
+                key(SDLK_PAGEUP);
+                at(0);
+                pointer(SDL_EVENT_MOUSE_BUTTON_DOWN, 632, 108);
+                pointer(SDL_EVENT_MOUSE_MOTION, 632, 500);
+                at(limit);
+                pointer(SDL_EVENT_MOUSE_BUTTON_UP, 632, 500);
+                at(limit); // Releasing the drag over Exit must not close the report.
+                if (id == 357) {
+                    inspect("report-bottom");
+                    checkpoint();
+                    at(limit);
+                }
+                key(SDLK_HOME);
+                at(0);
+                pointer(SDL_EVENT_MOUSE_BUTTON_DOWN, 632, 360);
+                at(limit);
+                SDL_Event lost{};
+                lost.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+                player.handle(lost);
+                require(!player.office_->scroll_press, "Lost focus with a held scroll control");
+                pointer(SDL_EVENT_MOUSE_BUTTON_DOWN, 632, 92);
+                pointer(SDL_EVENT_MOUSE_BUTTON_UP, 632, 92);
+                at(limit / 10 * 10);
+            }
+            key(SDLK_END);
+            at(limit);
+            player.render();
+            require(player.story_->hit(632, 496) >= 0 && player.story_->hit(600, 22) < 0, "Misplaced Exit control");
+            click(A::documents);
+            require(!player.office_->document && player.office_->shelf == OfficeShelf::documents, "Exit report failed");
+        }
+        require(player.history_.documents.size() == 11, "Missing report history");
+        player.case_file_ = save;
+    }
+
+    void other_verdicts()
+    {
+        using namespace routes;
+        for (Id verdict : {5425,5426,5427}) {
+            const bool both = verdict == 5427;
+            const auto visit = [&](std::span<const Id> interview) {
+                route(interview);
+                click(A::witnesses);
+                finish();
+            };
+            if (verdict != 5426) visit(ruby_office);
+            if (verdict != 5425) visit(yvonne_office);
+            if (both) visit(simon_office);
+            if (both) route(both_promises);
+            else if (verdict == 5425) {
+                choose(story::trial);
+                click(A::preview, no_promises[1]);
+                player.set_playing(false);
+                player.paused_at_ = 0.25;
+                const auto* line = player.audio_.get();
+                click(A::choose, no_promises[1]);
+                require(player.story_->next && player.playhead() >= 0.25 && player.audio_.get() == line &&
+                        player.scene_sequence_->cues.front().step.narration == 1136,
+                        "Choosing the prediction restarted its reading");
+                finish();
+                route(std::span{no_promises}.subspan(2));
+            } else route(no_promises);
+            if (verdict != 5426) route(ruby_court);
+            if (verdict != 5425) route(yvonne_court);
+            if (both) {
+                route(simon_court);
+                route(looper_court);
+            } else {
+                choose(story::rest);
+                require(player.story_->game.active == 5 && player.story_->topic != 0, "Missing Hayes topic");
+                inspect("hayes");
+            }
+            choose(story::dismiss, true);
+            require(player.story_->game.phase == story::Phase::result &&
+                    player.story_->game.murder_verdict == verdict, "Wrong alternate verdict");
+            click(A::results);
+            inspect("ending-" + std::to_string(verdict));
+            click(A::new_case);
+        }
+    }
+
+    void alternate_questions()
+    {
+        using namespace routes;
+        player.case_file_ = output / "alternate.save";
+        choose(100);
+        click(A::topic, 2001);
+        click(A::preview, 2001);
+        player.set_playing(false);
+        player.paused_at_ = 0.350;
+        const auto* spoken = player.audio_.get();
+        click(A::choose, 2001);
+        require(player.story_->next && !player.story_->previewing && player.playhead() >= 0.350 &&
+                player.audio_.get() == spoken && player.scene_sequence_->cutaway_at.has_value(),
+                "Choosing a spoken question restarted its audio or lost the cutaway");
+        music(1109);
+        key(SDLK_ESCAPE);
+        require(!player.story_playing() && player.story_->game.commands.back() == 2001,
+                "Stopping the answer lost the choice");
+        music(1109);
+        choose(2002, true);
+        music(1109);
+        checkpoint();
+        music(1109);
+        key(SDLK_N, SDL_KMOD_CTRL);
+        click(A::confirm);
+        route(ruby_office);
+        click(A::witnesses);
+        finish();
+        route(yvonne_alternate);
+        route(no_promises);
+        choose(240);
+        choose(2020, true);
+        music(1208);
+        checkpoint();
+        music(1208);
+        route(std::span{ruby_correction}.subspan(2));
+        require(player.story_->game.last_reply == 2119 && !player.story_->game.current.at(2001),
+                "Ruby's withdrawn topic survived");
+        inspect("ruby-correction");
+        choose(story::dismiss, true);
+        route(yvonne_exception);
+        checkpoint();
+        choose(story::dismiss, true);
+        require(player.story_->game.looper_unlocked(), "Missing fourth witness after alternate report");
+        choose(243);
+        choose(story::dismiss);
+        choose(story::rest, true);
+        require(player.story_->game.directed_acquittal, "Unexpected alternate ruling");
+        const auto rare = [&](std::span<const Id> inputs, Id question, Id reply) {
+            key(SDLK_N, SDL_KMOD_CTRL);
+            if (player.story_->confirm) click(A::confirm);
+            route(inputs);
+            checkpoint();
+            choose(question, true);
+            require(player.story_->game.last_reply == reply, "Wrong reply after resuming testimony");
+            inspect("reply-" + std::to_string(reply));
+        };
+        rare(ruby_high, 2012, 2015);
+        rare(yvonne_high, 2565, 2538);
+        rare(simon_low, 3063, 3040);
+    }
+
+    void application_menu()
+    {
+        const auto commands = player.story_->game.commands;
+        pointer(SDL_EVENT_MOUSE_MOTION, 42, 20);
+        require(player.hovered_tab_ == 0, "File heading does not highlight");
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 42, 20);
+        pointer(SDL_EVENT_MOUSE_MOTION, 63, 136);
+        require(player.menu_ == 0 && player.menu_row_ == 3, "Save case row does not match the pointer");
+        inspect("menu-file");
+        pointer(SDL_EVENT_MOUSE_MOTION, 157, 18);
+        require(player.menu_ == 1 && player.menu_row_ == -1, "Could not slide to Playback");
+        pointer(SDL_EVENT_MOUSE_MOTION, 304, 20);
+        require(player.menu_ == 2, "Could not slide to View");
+        inspect("menu-view");
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 57, 422);
+        require(player.menu_ == -1 && !player.story_playing() && player.story_->game.commands == commands,
+                "Clicking outside a menu selected the witness underneath it");
+
+        key(SDLK_F, SDL_KMOD_ALT);
+        key(SDLK_UP);
+        require(player.menu_ == 0 && player.menu_row_ == 6, "Menu did not wrap to Quit");
+        key(SDLK_DOWN);
+        require(player.menu_row_ == 0, "Menu did not wrap to Open CUE");
+        key(SDLK_LEFT);
+        require(player.menu_ == 2 && player.menu_row_ == 0, "Left from File did not select View");
+        key(SDLK_RIGHT);
+        require(player.menu_ == 0, "Right from View did not select File");
+        key(SDLK_ESCAPE);
+        require(player.menu_ == -1 && player.story_->topic == 0, "Esc did not dismiss the menu");
+        key(SDLK_V, SDL_KMOD_ALT);
+        key(SDLK_DOWN);
+        key(SDLK_DOWN);
+        key(SDLK_RETURN);
+        require(player.menu_ == -1 && player.story_->confirm == A::trial, "Keyboard View / Courtroom");
+        click(A::cancel);
+        key(SDLK_F, SDL_KMOD_ALT);
+        SDL_Event lost{};
+        lost.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+        player.handle(lost);
+        require(player.menu_ == -1 && player.hovered_tab_ == -1 && player.menu_row_ == -1,
+                "Menu stayed active after losing focus");
+        player.render(); // Rebuild office hit boxes after cancelling the trial prompt.
+    }
+
+    void final_frame()
+    {
+        player.open_movie("MOVIES1/CLOSNEWS/410B.MOV");
+        player.set_playing(false);
+        while (!player.end_) {
+            if (player.audio_) SDL_ClearAudioStream(player.audio_.get());
+            player.fill();
+            player.present_frames(100);
+        }
+        if (player.audio_) SDL_ClearAudioStream(player.audio_.get());
+        player.paused_at_ = 17439.0 / 600;
+        require(std::abs(player.shown_time_ - 16880.0 / 600) < 1e-6 && !player.movie_finished(),
+                "The last picture must remain visible after the audio queue drains");
+        player.paused_at_ = 17440.0 / 600;
+        require(player.movie_finished(), "Movie held past the QuickTime duration");
+        player.clear_movie();
+    }
+
+    void play()
+    {
+        using namespace routes;
+        require(player.story_playing(), "Missing startup");
+        key(SDLK_P, SDL_KMOD_ALT);
+        inspect("menu-playback");
+        key(SDLK_RETURN);
+        require(player.menu_ == -1 && player.story_playing(), "Playback menu stopped the scene");
+        require(!player.playing_, "Pause");
+        key(SDLK_SPACE);
+        require(player.playing_, "Resume");
+        finish();
+        require(player.title_, "Missing title");
+        inspect("title");
+        music(1304);
+        player.poll_title(player.title_deadline_-1);
+        require(!player.story_playing(), "Idle introduction started early");
+        player.poll_title(player.title_deadline_);
+        require(player.reel_mode_ == ReelMode::attract && player.scene_sequence_->cues.back().asset == 60,
+                "Idle introduction should stop before entering the office");
+        music(1100);
+        finish();
+        require(player.title_ && player.story_->game.commands.empty(), "Idle loop started a case");
+        player.poll_title(player.title_deadline_);
+        click(A::skip);
+        require(player.title_, "Skipping the idle loop should restore the title");
+        music(1304);
+        click(A::intro);
+        require(player.story_playing(), "Missing intro");
+        finish();
+        inspect("office");
+        application_menu();
+        target(57, 422, A::choose, story::visit);
+        target(57, 447, A::choose, story::visit+2);
+        require(player.story_->hit(170, 422) < 0, "Empty space beside a witness is clickable");
+        music(1103);
+        click(A::documents);
+        inspect("documents");
+        click(A::document);
+        music(1103);
+        require(player.office_->document && player.history_.documents.size() == 1, "Open document");
+        inspect("document");
+        click(A::documents);
+        read_reports();
+        click(A::tapes);
+        for (Id i = 0; i < player.office_->catalog.tapes.size(); ++i) {
+            click(A::collection, i);
+            music(0);
+            require(player.story_layers_.size() == 2, "Missing tape still");
+            inspect("tapes-" + std::to_string(i));
+            if (player.office_->collections().at(i).id == 502) {
+                require(std::ranges::count(player.story_->buttons, A::tape, &story::Button::action) == 6,
+                        "Split a multi-part tape into menu entries");
+                click(A::tape);
+                require(player.movie_path_.ends_with("YTP_1A.MOV") && player.tapes_left_.size() == 2 &&
+                        player.tapes_left_.front().ends_with("YTP_1B.MOV") &&
+                        player.tapes_left_.back().ends_with("YTP_1C.MOV"), "Lost a tape part");
+                for (int j = 0; j < 20000 && player.playing_; ++j) {
+                    player.paused_at_ += 3600;
+                    if (player.audio_) SDL_ClearAudioStream(player.audio_.get());
+                    player.playback();
+                }
+                require(!player.playing_ && player.history_.recordings.size() == 3 &&
+                        player.movie_path_.ends_with("YTP_1C.MOV"), "Wrong tape stopping point");
+                require(!player.active_tape(), "Finished tape still selected");
+                inspect("tape-finished");
+                checkpoint();
+                require(player.history_.recordings.size() == 3 && player.story_layers_.size() == 2,
+                        "Restoring a multi-part tape lost a recording");
+            }
+            click(A::tapes);
+        }
+        click(A::collection);
+        click(A::play_all);
+        require(player.movie_ && player.background_ && !player.tapes_left_.empty(), "Tape playlist");
+        player.paused_at_ += 0.3;
+        player.playback();
+        inspect("tape");
+        target(540, 499, A::play_all, 0);
+        target(23, 422, A::tape, 0);
+        require(player.story_->hit(209, 422) < 0, "Clip extends past its text");
+        const auto pending_tapes = player.tapes_left_;
+        key(SDLK_G);
+        require(player.story_->confirm == A::trial && !player.playing_, "Trial prompt left the tape running");
+        key(SDLK_ESCAPE);
+        require(player.playing_ && player.tapes_left_ == pending_tapes, "Cancelling lost tape playback");
+        key(SDLK_SPACE);
+        click(A::trial);
+        click(A::cancel);
+        require(!player.playing_, "Cancelling restarted a paused tape");
+        key(SDLK_ESCAPE);
+        require(!player.movie_ && player.tapes_left_.empty() && player.office_->collection == 0 &&
+                player.story_layers_.size() == 2, "Escape left the tape collection");
+        click(A::play_all);
+        click(A::tape, 1);
+        require(player.active_tape() && player.tapes_left_.empty(), "Reselecting a clip left Play All queued");
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 320, 156);
+        require(!player.movie_ && player.office_->collection == 0 && player.tapes_left_.empty() &&
+                player.history_.recordings.size() == 3, "Tape interruption advanced the playlist or marked a recording complete");
+        click(A::play_all);
+        click(A::witnesses);
+        click(A::trial);
+        inspect("trial-confirm");
+        click(A::cancel);
+        require(!player.story_->confirm && !player.movie_ && player.tapes_left_.empty(), "Back to the office");
+        click(A::choose, 100);
+        require(player.texture_ && player.scene_sequence_->cues.front().asset == 140, "Missing first frame on entry");
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 320, 158);
+        require(player.story_playing() && player.scene_sequence_->cues.at(player.scene_sequence_->current).asset == 100,
+                "Click on the picture skipped the witness appearance");
+        finish();
+        music(1108);
+        inspect("ruby");
+        click(A::topic, 2001);
+        const auto* held = player.texture_.get();
+        require(held != nullptr, "Missing interview frame");
+        player.render();
+        target(43, 425, A::topic, 2002);
+        target(43, 453, A::topic, 2001);
+        target(43, 481, A::topic, 2003);
+        target(261, 425, A::preview, 2003);
+        target(290, 428, A::choose, 2003);
+        require(player.story_->hit(600, 430) < 0 && player.story_->hit(288, 434) < 0,
+                "Blank space should not ask a question");
+        click(A::preview, 2003);
+        inspect("question-preview");
+        target(261, 453, A::preview, 2001);
+        click(A::preview, 2001);
+        require(player.story_->previewing == 2001 && player.story_->heard.empty() &&
+                player.texture_.get() == held, "Interrupted question preview lost the picture or counted as heard");
+        click(A::skip);
+        require(player.texture_.get() == held, "Skipping audio lost the interview frame");
+        key(SDLK_S, SDL_KMOD_CTRL);
+        const auto ruby_before = checkpoint::load(player.case_save_path());
+        click(A::choose, 2003);
+        require(player.scene_sequence_->cues.front().step.narration == 1002, "Skipped preview suppressed the question");
+        player.set_playing(false);
+        player.paused_at_ = 0.776;
+        player.playback();
+        require(player.texture_.get() == held && player.scene_sequence_->cutaway_at == 0.777, "Early cutaway");
+        player.paused_at_ = 0.777;
+        player.playback();
+        require(!player.texture_ && player.story_layers_.size() == 2 && !player.scene_sequence_->cutaway_at &&
+                player.scene_sequence_->current == 0 && player.story_->game.commands.size() == 1, "Cutaway ended prompt");
+        const auto pose = player.story_layers_.back().position;
+        require(pose.x == 80 && pose.y == 88 && pose.w == 280 && pose.h == 236, "Unexpected response pose");
+        inspect("question-cutaway");
+        player.set_playing(true);
+        key(SDLK_ESCAPE);
+        require(!player.story_playing() && player.story_->game.commands.size() == 2 &&
+                player.story_->game.commands.back() == 2003, "Stopping a prompt undid the choice");
+        const auto interrupted = player.story_->game;
+        key(SDLK_L, SDL_KMOD_CTRL);
+        click(A::preview, 2003);
+        finish();
+        require(player.story_->game.commands.size() == 1, "Preview should not ask a question");
+        click(A::choose, 2003);
+        require(player.story_->next && player.scene_sequence_->cues.front().asset == 2004, "Completed question preview repeated");
+        key(SDLK_S, SDL_KMOD_CTRL);
+        require(checkpoint::load(player.case_save_path()).play->commands == interrupted.commands,
+                "Saving mid-answer lost the choice");
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 320, 154);
+        require(!player.story_->next && player.story_->game.values == interrupted.values &&
+                player.story_->game.score == interrupted.score && player.story_->game.current == interrupted.current,
+                "Interrupting the reply changed the outcome");
+        key(SDLK_L, SDL_KMOD_CTRL);
+        require(player.story_->game.commands == interrupted.commands && player.story_->game.current == interrupted.current,
+                "Resuming a mid-answer save did not continue with the next questions");
+        checkpoint::save(player.case_save_path(), ruby_before);
+        key(SDLK_L, SDL_KMOD_CTRL);
+        choose(2003, true);
+        require(player.story_->game.current == interrupted.current && player.story_->game.values == interrupted.values &&
+                player.story_->game.score == interrupted.score && player.story_->game.last_reply == interrupted.last_reply,
+                "Finishing an answer produced a different outcome from skipping");
+        inspect("answer");
+        const auto* reply = player.texture_.get();
+        click(A::preview, 2004);
+        finish();
+        require(reply && player.texture_.get() == reply, "Preview replaced the reply with a different image");
+        inspect("after-preview");
+        checkpoint();
+        require(player.story_->topic == 2001, "Restore topic");
+        inspect("restored");
+        route(std::span{ruby_office}.subspan(2));
+        click(A::witnesses);
+        finish();
+        route(yvonne_office);
+        click(A::witnesses);
+        finish();
+        choose(story::trial, true);
+        require(player.media_.size() == 2, "Did not find matching Disc 2");
+        inspect("prediction");
+        music(1102);
+        for (Id i = 0; i < 4; ++i) {
+            click(A::preview, story::predict+i);
+            require(player.scene_sequence_->cues.front().step.narration == 1133+i, "Unexpected prediction line");
+            finish();
+        }
+        click(A::choose, story::predict);
+        require(player.scene_sequence_->cues.front().asset == 279, "Prediction repeated after preview");
+        finish();
+        inspect("opening");
+        music(1300);
+        choose(231);
+        checkpoint();
+        inspect("opening-half");
+        require(std::ranges::none_of(player.story_->buttons, [](const auto& b) {
+            return b.value == story::submit_opening;
+        }), "Done enabled before choosing both motives");
+        choose(220);
+        choose(232);
+        choose(222);
+        inspect("opening-ready");
+        choose(story::submit_opening, true);
+        inspect("call");
+        music(1201);
+        key(SDLK_M);
+        require(player.browsing_, "Missing movie browser");
+        key(SDLK_F2);
+        require(player.story_visible() && player.story_layers_.size() == 2, "Could not return to witness selection");
+        music(1201);
+        inspect("call-restored");
+        route(ruby_court);
+        route(yvonne_court);
+        inspect("looper");
+        choose(243);
+        require(player.story_->topic == 3501, "Looper did not open his topic");
+        inspect("looper-active");
+        route(std::span{looper_court}.subspan(1));
+        choose(story::rest, true);
+        inspect("james");
+        music(1210);
+        checkpoint();
+        inspect("james-restored");
+        choose(4028, true);
+        checkpoint();
+        inspect("after-defense-question");
+        key(SDLK_C);
+        require(player.story_->confirm == A::dismiss, "No confirmation after asking James a question");
+        inspect("dismiss-confirm");
+        click(A::cancel);
+        const auto last_topic = player.story_->game.data->questions.at(4044).topic;
+        if (player.story_->topic != last_topic) click(A::topic, last_topic);
+        click(A::choose, 4044);
+        key(SDLK_ESCAPE);
+        require(player.story_playing() && player.scene_sequence_->cues.at(player.scene_sequence_->current).asset == 345,
+                "Interrupting the second confrontation lost James's confession");
+        key(SDLK_RETURN);
+        require(player.story_playing() && player.scene_sequence_->cues.at(player.scene_sequence_->current).asset == 306,
+                "Interrupting the confession skipped the courtroom response");
+        key(SDLK_S);
+        const auto interrupted_ending = player.story_->game;
+        key(SDLK_L, SDL_KMOD_CTRL);
+        require(player.story_->game.commands.back() == 4028, "Could not restore the first confrontation");
+        choose(4044, true);
+        require(player.story_->game.murder_verdict == 5428 && player.story_->game.score == 98, "Wrong verdict");
+        require(player.story_->game.score == interrupted_ending.score &&
+                player.story_->game.murder_verdict == interrupted_ending.murder_verdict &&
+                player.story_->game.theft_verdict == interrupted_ending.theft_verdict &&
+                player.story_->game.commands == interrupted_ending.commands,
+                "The confrontation outcome depended on playing through the movies");
+        require(player.title_, "Closing news should return to the end title");
+        music(1304);
+        inspect("end-title");
+        click(A::results);
+        inspect("verdict");
+        checkpoint();
+        key(SDLK_ESCAPE);
+        click(A::replay);
+        require(player.story_playing(), "Replay did not start");
+        click(A::skip);
+        require(player.story_playing() && player.scene_sequence_->cues.at(player.scene_sequence_->current).asset == 450,
+                "Interrupting the confession skipped the jury verdict");
+        key(SDLK_S);
+        click(A::credits);
+        inspect("credits");
+        require(player.scene_sequence_->cues.size() == 6 &&
+                std::ranges::all_of(player.scene_sequence_->cues, [](const auto& cue) {
+                    return cue.step.wait == mohawk::SceneWait::timer && cue.step.milliseconds == 10000;
+                }), "Credits timing");
+        finish();
+        click(A::new_case);
+        require(player.story_->game.score == 10 && player.story_->game.commands.empty(), "New case retained history");
+        route(no_promises);
+        choose(240);
+        choose(story::dismiss);
+        choose(story::rest, true);
+        require(player.story_->game.directed_acquittal && player.story_->game.phase == story::Phase::result,
+                "The judge should have ended the trial");
+        const auto verdict_path = player.case_save_path();
+        player.case_file_ = output / "directed.save";
+        checkpoint();
+        player.case_file_ = verdict_path;
+        inspect("directed");
+        music(0);
+        click(A::replay);
+        require(player.scene_sequence_->cues.front().asset == 310, "Missing directed verdict replay");
+        key(SDLK_RETURN);
+        require(player.story_playing() && player.scene_sequence_->cues.at(player.scene_sequence_->current).asset == 311,
+                "Interrupting the ruling did not reach the next asset");
+        finish();
+        click(A::new_case);
+        require(player.story_->game.phase == story::Phase::office, "New case did not return to the office");
+        key(SDLK_N, SDL_KMOD_CTRL);
+        click(A::cancel);
+        key(SDLK_N, SDL_KMOD_CTRL);
+        click(A::confirm);
+        require(player.story_->game.commands.empty(), "Could not restart from File menu");
+        auto broken = checkpoint::load(player.case_save_path());
+        const auto intact_path = player.case_save_path();
+        player.case_file_ = output / "invalid.save";
+        broken.play->commands.insert(broken.play->commands.begin(), 4044);
+        checkpoint::save(player.case_file_, broken);
+        bool rejected = false;
+        try { player.resume_case(); } catch (const std::exception&) { rejected = true; }
+        require(rejected && player.story_->game.commands.empty(), "Accepted impossible save or lost live case");
+        player.case_file_ = intact_path;
+        other_verdicts();
+        alternate_questions();
+        final_frame();
+        key(SDLK_T, SDL_KMOD_CTRL);
+        require(player.browsing_ && player.browsing_tapes_, "Ctrl+T did not open the tape browser");
+    }
+};
+} // namespace
+
+int main(int argc, char** argv) try {
+    if (argc < 3) throw std::runtime_error("Expected a CUE and a scratch directory");
+    const std::span args{argv + 3, static_cast<std::size_t>(argc-3)};
+    const auto enabled = [&](std::string_view flag) {
+        return std::ranges::any_of(args, [flag](const char* arg) { return flag == arg; });
+    };
+    Sdl init(enabled("--audio"));
+    const fs::path output(argv[2]);
+    fs::create_directories(output);
+    Launch launch;
+    launch.case_file = output / "verdict.save";
+    Player player(launch);
+    player.open_discs(std::array{fs::path(argv[1])});
+    StoryDriver{player, output, enabled("--capture")}.play();
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}
