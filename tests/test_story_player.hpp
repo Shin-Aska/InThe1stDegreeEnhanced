@@ -378,6 +378,31 @@ struct StoryDriver {
         player.render(); // Rebuild office hit boxes after cancelling the trial prompt.
     }
 
+    void check_street_scene()
+    {
+        // 140.MOV fades in from black. Frame 76 has a lit picture in all four corners.
+        do {
+            if (player.audio_) SDL_ClearAudioStream(player.audio_.get());
+            player.fill();
+            player.present_frames(5.1);
+        } while (!player.end_ && player.frames_.empty());
+        inspect("ruby-street");
+        auto* renderer = player.renderer_.get();
+        SDL_FRect view;
+        require(SDL_GetRenderLogicalPresentationRect(renderer, &view), "Missing game viewport");
+        const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> pixels(
+            SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+        require(pixels != nullptr, "Could not read the street scene");
+        const float top = view.y + view.h * menu_height / canvas_height;
+        for (float y : {top + 2, view.y + view.h - 3}) {
+            for (float x : {view.x + 2, view.x + view.w - 3}) {
+                Uint8 r, g, b, a;
+                require(SDL_ReadSurfacePixel(pixels.get(), int(x), int(y), &r, &g, &b, &a) && (r || g || b),
+                        "Street scene does not fill the playfield");
+            }
+        }
+    }
+
     void final_frame()
     {
         player.open_movie("MOVIES1/CLOSNEWS/410B.MOV");
@@ -503,6 +528,7 @@ struct StoryDriver {
         require(!player.story_->confirm && !player.movie_ && player.tapes_left_.empty(), "Back to the office");
         click(A::choose, 100);
         require(player.texture_ && player.scene_sequence_->cues.front().asset == 140, "Missing first frame on entry");
+        check_street_scene();
         pointer(SDL_EVENT_MOUSE_BUTTON_UP, 320, 158);
         require(player.story_playing() && player.scene_sequence_->cues.at(player.scene_sequence_->current).asset == 100,
                 "Click on the picture skipped the witness appearance");

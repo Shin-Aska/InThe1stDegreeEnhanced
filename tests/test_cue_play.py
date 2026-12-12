@@ -121,7 +121,7 @@ def verify_scene_edges(exe, cues, work):
         return read_bitmap(path)
 
     width, height, step, rows = frame(2, 229, "MOVIES2/NEWSNIS2/229.MOV | 256x192")
-    # The news clip begins at (60, 24) in the 640 × 480 black canvas.
+    # The news clip fades in from black. The story test checks a lit frame.
     assert rows[round(75 * height / 520)][round(140 * width / 800) * step:][:3] == bytes(3)
     assert rows[round(320 * height / 520)][round(600 * width / 800) * step:][:3] == bytes(3)
 

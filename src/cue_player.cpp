@@ -2182,7 +2182,6 @@ private:
         auto& disc = *find_disc(media_, cue.disc);
         const auto number = std::to_string(cue.disc);
         sequence.cutaway_at.reset();
-        if (story_playing() && !step.layers.empty()) story_origin_ = {step.layers.front().shift, 4};
         if (cue.entry_music) set_scene_music(disc, cue.entry_music, quiet);
         if (story_playing() && cue.disc == 1 && cue.asset == 250 && step.wait == mohawk::SceneWait::timer)
             set_scene_music(disc, office_theme(), quiet);
@@ -2230,15 +2229,19 @@ private:
             status_.clear();
         }
 
-        if (story_playing() && step.movie && step.layers.empty()) {
-            story_origin_ = full_canvas ? SDL_Point{0, 4} : SDL_Point{step.movie->x, step.movie->y + 4};
+        if (story_playing()) {
+            // The NIS matte spans the whole playfield, without the artwork inset.
+            if (full_canvas) story_origin_ = {0, 0};
+            else if (!step.layers.empty()) story_origin_ = {step.layers.front().shift, 4};
+            else if (step.movie) story_origin_ = {step.movie->x, step.movie->y + 4};
         }
         if (positioned) {
             apply_positioned_layers(disc, step.layers, full_canvas);
             if (step.movie) {
                 const auto [width, height] = movie_->video_size();
-                aperture_ = {step.movie->x, step.movie->y, width, height};
                 const SDL_Rect canvas{0, 0, scene_layer_size_.x, scene_layer_size_.y};
+                // Both discs store full-canvas movies at 256x192 for the 640x480 playfield.
+                aperture_ = full_canvas ? canvas : SDL_Rect{step.movie->x, step.movie->y, width, height};
                 if (!SDL_HasRectIntersection(&aperture_, &canvas)) {
                     throw std::runtime_error("The movie opening is outside the positioned scene");
                 }
