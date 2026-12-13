@@ -15,7 +15,7 @@ A native C++20 and SDL3 player for the original two English **In the 1st Degree*
 3. Keep each CUE beside the image it names. On first launch, select both CUEs or just `1STDEGREE1.cue`. The player finds `1STDEGREE2.cue` beside it or lets you choose it from another folder. It remembers both locations and loads Disc 2 automatically at trial. Use **File → Open discs** to change them.
 4. Choose **Start new game** for the introduction or **Skip to office** to begin investigating.
 
-The player starts with **AI 2x** and **Denoise AI** enabled. Choose **Original**, **Soft** or **AI 2x** under **View**, even while paused. The game remembers your filter, denoising and fullscreen choices across launches. AI 2x runs offline with a bundled shader and falls back to Soft when OpenGL 3.3 or floating-point render targets are unavailable.
+Choose **Original**, **Soft**, **Smart Upscale** or **AI Remaster** under **View**, even while paused. Smart Upscale is the default. Both neural modes automatically reduce video noise and refine recognized faces. [AI Remaster](docs/ai-remastered.md) also restores still photographs, portraits, scenery and the game interface directly from the two discs. Document enlargement preserves every source pixel. No replacement artwork or movies are required. Both neural filters run offline and fall back to Soft when OpenGL 3.3 or floating-point render targets are unavailable. The game remembers your visual mode and fullscreen choice across launches.
 
 The [player guide](docs/playing.md) covers controls, saves, music and trial procedure. Saves from the native Rebuilt preview stay in the same folder. The [disc profile](docs/disc-profile.md) describes supported data, known differences and test routes. It contains spoilers.
 
@@ -57,7 +57,7 @@ The default tests cover a synthetic disc, player startup, icon generation, check
 
 The `disc-inspect` command-line tool is built alongside the player. Run `disc-inspect --help` for usage. It is a development tool and stays out of player packages.
 
-On a machine with OpenGL 3.3, run `build/test-video-filter --gpu` (Windows `build\test-video-filter.exe --gpu`) to exercise the neural network and denoising. The normal headless test covers the Soft fallback.
+On a machine with OpenGL 3.3, run `build/test-video-filter --gpu` (Windows `build\test-video-filter.exe --gpu`) to exercise the neural filters, denoising and frame history. The normal headless test covers the Soft fallback.
 
 ## Releases
 

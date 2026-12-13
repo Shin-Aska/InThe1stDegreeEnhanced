@@ -14,7 +14,6 @@ std::optional<VideoMode> parse_video_mode(std::string_view name);
 // Keep user choices separate from session overrides and graphics fallbacks.
 struct ViewSettings {
     VideoMode video = VideoMode::ai;
-    bool denoise = true;
     bool fullscreen = false;
 
     static ViewSettings load(const std::filesystem::path& file);

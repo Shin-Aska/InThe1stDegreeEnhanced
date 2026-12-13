@@ -15,20 +15,25 @@ void check(bool ok)
     if (!ok) throw std::runtime_error(SDL_GetError());
 }
 
-Texture upload(SDL_Renderer* renderer, const mohawk::Bitmap& b, const mohawk::IndexedPalette& palette)
+cue::Artwork upload(SDL_Renderer* renderer, const mohawk::Bitmap& b, const mohawk::IndexedPalette& palette,
+                    cue::ArtKind kind = cue::ArtKind::control)
 {
-    using Pixel = std::array<Uint8, 4>;
-    std::vector<Pixel> rgba(b.pixels.size());
+    cue::VideoFrame frame{b.width,b.height,0,{}};
+    auto& rgba = frame.rgba;
+    rgba.resize(b.pixels.size()*4);
     for (std::size_t i = 0; i < b.pixels.size(); ++i) {
         const auto& rgb = palette[b.pixels[i]];
-        if (rgb) rgba[i] = {(*rgb)[0], (*rgb)[1], (*rgb)[2], 255};
+        if (rgb) {
+            std::copy_n(rgb->data(), 3, rgba.data()+4*i);
+            rgba[4*i+3] = 255;
+        }
     }
     Texture t(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, b.width, b.height),
               SDL_DestroyTexture);
     check(t && SDL_UpdateTexture(t.get(), nullptr, rgba.data(), b.width * 4));
     check(SDL_SetTextureBlendMode(t.get(), SDL_BLENDMODE_BLEND));
     check(SDL_SetTextureScaleMode(t.get(), SDL_SCALEMODE_NEAREST));
-    return t;
+    return {std::move(t), std::move(frame), kind};
 }
 
 std::string theme_label(std::string_view text)
@@ -43,13 +48,14 @@ std::string theme_label(std::string_view text)
 }
 } // namespace
 
-Screen::Screen(SDL_Renderer* r, disc::Image& disc, std::shared_ptr<const Data> data)
-    : game(std::move(data)), renderer(r), normal(disc, "QUESTI14.FON"), large(disc, "THEMES18.FON")
+Screen::Screen(SDL_Renderer* r, cue::ArtRenderer& art_renderer, disc::Image& disc, std::shared_ptr<const Data> data)
+    : game(std::move(data)), renderer(r), normal(disc, "QUESTI14.FON"), large(disc, "THEMES18.FON"),
+      artwork(&art_renderer)
 {
     mohawk::IndexedPalette ink{};
     ink[1] = std::array<Uint8, 3>{255, 255, 255};
-    images.emplace(0, upload(r, normal.atlas, ink));
-    images.emplace(1, upload(r, large.atlas, ink));
+    images.emplace(0, upload(r, normal.atlas, ink, cue::ArtKind::glyph));
+    images.emplace(1, upload(r, large.atlas, ink, cue::ArtKind::glyph));
     mohawk::Archive shared(disc.open_file("RSRC1/SHARED.MHK"));
     mohawk::IndexedPalette palette{};
     mohawk::apply_palette(palette, shared.read("tPAL", 100));
@@ -83,20 +89,23 @@ void Screen::draw(Id bitmap, float x, float y)
 {
     auto* t = images.at(bitmap).get();
     const SDL_FRect dest{x, y, float(t->w), float(t->h)};
-    check(SDL_RenderTexture(renderer, t, nullptr, &dest));
+    check(artwork->draw(images.at(bitmap), nullptr, dest));
 }
 
 void Screen::print(float x, float y, std::string_view value, SDL_Color c, bool big)
 {
     const Font& font = big ? large : normal;
-    auto* sheet = images.at(big ? 1 : 0).get();
+    const auto& atlas = images.at(big ? 1 : 0);
+    auto* sheet = artwork->texture(atlas);
+    const float scale = sheet == atlas.get() ? 1.f : 2.f;
     check(SDL_SetTextureColorMod(sheet, c.r, c.g, c.b));
     for (unsigned char ch : value) {
         const int n = ch < 32 || ch > 126 ? '?' : ch;
         const float w = float(font.width[n]);
         if (w == 0) continue;
-        const SDL_FRect src{float(font.x[n]), 0, w, float(font.atlas.height)};
-        const SDL_FRect dest{x, y, w, src.h};
+        const float h = float(font.atlas.height);
+        const SDL_FRect src{scale*font.x[n], 0, scale*w, scale*h};
+        const SDL_FRect dest{x, y, w, h};
         check(SDL_RenderTexture(renderer, sheet, &src, &dest));
         x += w;
     }
@@ -107,8 +116,10 @@ void Screen::menu_heading(float x, std::string_view label, SDL_Color ink)
     // Scale just the initial, as on the lower shelf labels. The other
     // letters stay on the original THEMES18 pixel grid.
     const auto first = static_cast<unsigned char>(label.front());
-    auto* atlas = images.at(1).get();
-    const SDL_FRect src{float(large.x[first]), 0, float(large.width[first]), float(large.atlas.height)};
+    const auto& heading = images.at(1);
+    auto* atlas = artwork->texture(heading);
+    const float scale = atlas == heading.get() ? 1.f : 2.f;
+    const SDL_FRect src{scale*large.x[first], 0, scale*large.width[first], scale*large.atlas.height};
     const SDL_FRect initial{x, 8, 18, 25};
     check(SDL_SetTextureColorMod(atlas, ink.r, ink.g, ink.b));
     check(SDL_RenderTexture(renderer, atlas, &src, &initial));

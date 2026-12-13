@@ -25,13 +25,15 @@ with tempfile.TemporaryDirectory() as folder:
 
     help_result = launch("--help")
     assert help_result.returncode == 0 and b"--with-cue" in help_result.stdout, help_result
-    assert b"--video" in help_result.stdout and b"--no-denoise" in help_result.stdout
+    assert b"--video" in help_result.stdout
+    assert b"--no-denoise" not in help_result.stdout and b"--no-face-detail" not in help_result.stdout
+    assert b"ai = Smart Upscale" in help_result.stdout and b"remastered = AI Remaster" in help_result.stdout
     invalid = launch("--video", "unknown")
-    assert invalid.returncode == 1 and b"original, soft or ai" in invalid.stderr, invalid
+    assert invalid.returncode == 1 and b"original, soft, ai or remastered" in invalid.stderr, invalid
     # Opening the image happens after SDL creates its hidden window and software renderer.
     bad_cue = Path(folder) / "broken.cue"
     bad_cue.write_text("REM empty disc\n", encoding="ascii")
-    failure = launch(bad_cue, "--snapshot", "unexpected.bmp")
+    failure = launch("--no-denoise", "--no-face-detail", bad_cue, "--snapshot", "unexpected.bmp")
     assert failure.returncode == 1, failure
     assert b"CUE sheet must contain FILE, TRACK, and INDEX 01" in failure.stderr, failure
     assert not (Path(folder) / "unexpected.bmp").exists()

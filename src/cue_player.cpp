@@ -91,9 +91,9 @@ struct OfficeDesk {
         Uint64 repeat_at;
     };
     mohawk::OfficeCatalog catalog;
-    Texture art{nullptr, SDL_DestroyTexture};
+    cue::Artwork art;
     std::optional<ScrollPress> scroll_press;
-    Texture document{nullptr, SDL_DestroyTexture};
+    cue::Artwork document;
     OfficeShelf shelf = OfficeShelf::witnesses;
     std::optional<int> collection;
     std::string detail;
@@ -153,7 +153,7 @@ struct SceneMusic {
 };
 
 struct SceneLayer {
-    Texture texture;
+    cue::Artwork texture;
     SDL_Rect position;
     bool overlay;
 };
@@ -191,7 +191,7 @@ struct InterviewDesk {
     mohawk::Archive shared;
     mohawk::Archive assets;
     mohawk::Archive audio;
-    Texture art{nullptr, SDL_DestroyTexture};
+    cue::Artwork art;
     std::vector<mohawk::InterviewWitness> witnesses;
     std::optional<int> witness;
     std::optional<int> topic;
@@ -245,6 +245,8 @@ struct AssetReference {
 };
 
 struct Launch {
+    // Allow a hidden playback benchmark to use the normal renderer.
+    bool hidden = false;
     fs::path disc;
     fs::path additional_disc;
     fs::path case_file;
@@ -255,7 +257,6 @@ struct Launch {
     std::string snapshot;
     double time = 0;
     std::optional<cue::VideoMode> video;
-    bool no_denoise = false;
     bool raw = false;
     bool resume = false;
 };
@@ -267,8 +268,8 @@ void usage(std::ostream& out)
            "  --resume                       Resume the saved case\n"
            "  --case-file <save>             Use this path for Save and Resume Case\n"
            "  --soundfont <bank.sf2>         Override the bundled General MIDI bank\n"
-           "  --video <original|soft|ai>     Select a movie filter for this session\n"
-           "  --no-denoise                   Disable noise reduction before AI 2x\n"
+           "  --video <original|soft|ai|remastered>  Visual mode for this session\n"
+           "                                 ai = Smart Upscale, remastered = AI Remaster\n"
            "  --asset <disc-number> <id>     Preview an ASET sequence\n"
            "  --scene <archive.mhk> <tBMP> <tPAL> <x> <y> <width> <height>\n"
            "  --raw                         Show the movie without its tape scene\n"
@@ -306,9 +307,10 @@ Launch arguments(int argc, char** argv)
                 throw std::runtime_error("SoundFont file not found: " + launch.soundfont);
         } else if (arg == "--video") {
             launch.video = cue::parse_video_mode(next());
-            if (!launch.video) throw std::runtime_error("Expected original, soft or ai for --video");
-        } else if (arg == "--no-denoise") {
-            launch.no_denoise = true;
+            if (!launch.video) throw std::runtime_error("Expected original, soft, ai or remastered for --video");
+        } else if (arg == "--no-denoise" || arg == "--no-face-detail") {
+            // Older shortcuts may include these retired switches.
+            continue;
         } else if (arg == "--resume") {
             launch.resume = true;
         } else if (arg == "--asset" && !launch.asset) {
@@ -542,7 +544,7 @@ void SDLCALL selected_disc(void* userdata, const char* const* files, int)
 }
 
 enum class Action { open_disc, new_case, save_case, resume_case, browse, browse_tapes, quit, play_pause, restart,
-                    office, interviews, courtroom, fullscreen, original, soft, ai, denoise };
+                    office, interviews, courtroom, fullscreen, original, soft, ai, remastered };
 
 struct Item { const char* title; const char* shortcut; Action action; };
 constexpr Item file_items[]{{"Open discs...", "Ctrl+O", Action::open_disc}, {"Browse movies", "M", Action::browse},
@@ -551,8 +553,8 @@ constexpr Item file_items[]{{"Open discs...", "Ctrl+O", Action::open_disc}, {"Br
 constexpr Item playback_items[]{{"Play / Pause", "Space", Action::play_pause}, {"Restart", "R", Action::restart}};
 constexpr Item view_items[]{{"Office", "F2", Action::office}, {"Interviews", "F3", Action::interviews},
     {"Courtroom", "F4", Action::courtroom}, {"Fullscreen", "F11", Action::fullscreen},
-    {"Original", "", Action::original}, {"Soft", "", Action::soft}, {"AI 2x", "", Action::ai},
-    {"Denoise AI", "", Action::denoise}};
+    {"Original", "", Action::original}, {"Soft", "", Action::soft}, {"Smart Upscale", "", Action::ai},
+    {"AI Remaster", "", Action::remastered}};
 
 struct Menu { const char* title; SDL_FRect tab; std::span<const Item> items; };
 constexpr std::array menus{
@@ -567,13 +569,15 @@ constexpr SDL_Color bar_amber{255,156,57,255}, bar_gold{255,224,141,255}, bar_wh
 class Player {
 #ifdef IN1D_STORY_TEST
     friend struct StoryDriver;
+    std::size_t test_presentations_ = 0;
 #endif
 public:
     Player(const Launch& launch, const fs::path& settings_file, const fs::path& disc_file = {})
         : window_(SDL_CreateWindow("In the 1st Degree Enhanced",
             launch.asset || !launch.movie.empty() ? 1000 : 960,
             launch.asset || !launch.movie.empty() ? 650 : 780,
-            launch.snapshot.empty() ? (SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY) : SDL_WINDOW_HIDDEN), SDL_DestroyWindow),
+            launch.snapshot.empty() && !launch.hidden ? (SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY) :
+                SDL_WINDOW_HIDDEN), SDL_DestroyWindow),
           renderer_(window_ ? SDL_CreateRenderer(window_.get(), launch.snapshot.empty() ? nullptr : "software") : nullptr, SDL_DestroyRenderer),
           settings_file_(settings_file), settings_(cue::ViewSettings::load(settings_file)),
           disc_file_(disc_file), disc_paths_(cue::DiscPaths::load(disc_file)),
@@ -591,7 +595,6 @@ public:
         check(SDL_SetWindowMinimumSize(window_.get(), 640, 416), "Could not set the minimum window size");
         check(SDL_SetRenderLogicalPresentation(renderer_.get(), static_cast<int>(canvas_width), static_cast<int>(canvas_height),
             SDL_LOGICAL_PRESENTATION_LETTERBOX), "Could not set the playback canvas");
-        video_filter_.denoise = settings_.denoise && !launch.no_denoise;
         video_filter_.select(launch.video.value_or(settings_.video));
         if (settings_.fullscreen && !snapshot_mode_ && !SDL_SetWindowFullscreen(window_.get(), true))
             SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Could not restore fullscreen: %s", SDL_GetError());
@@ -669,6 +672,7 @@ private:
         for (const auto& disc : media) append_catalog(*disc, movies, tapes);
         clear_movie();
         stop_scene_music();
+        artwork_.clear();
         media_ = std::move(media);
         story_.reset();
         title_ = false;
@@ -697,18 +701,21 @@ private:
         }
     }
 
-    Texture make_art(const mohawk::Bitmap& bitmap, const mohawk::IndexedPalette& palette, bool transparent_zero = false)
+    cue::Artwork make_art(const mohawk::Bitmap& bitmap, const mohawk::IndexedPalette& palette,
+                          cue::ArtKind kind = cue::ArtKind::scene)
     {
-        std::vector<std::array<std::uint8_t, 4>> rgba;
-        rgba.reserve(bitmap.pixels.size());
+        cue::VideoFrame frame{bitmap.width, bitmap.height, 0, {}};
+        auto& rgba = frame.rgba;
+        rgba.reserve(bitmap.pixels.size()*4);
+        const bool transparent_zero = kind == cue::ArtKind::overlay;
         for (const int index : bitmap.pixels) {
             if (transparent_zero && index == 0) {
-                rgba.push_back({0, 0, 0, 0});
+                rgba.insert(rgba.end(), 4, 0);
                 continue;
             }
             if (!palette[index]) throw std::runtime_error("The palette is missing a scene color");
             const auto& rgb = *palette[index];
-            rgba.push_back({rgb[0], rgb[1], rgb[2], 255});
+            rgba.insert(rgba.end(), {rgb[0], rgb[1], rgb[2], 255});
         }
         const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface(
             SDL_CreateSurfaceFrom(bitmap.width, bitmap.height, SDL_PIXELFORMAT_RGBA32, rgba.data(), bitmap.width * 4), SDL_DestroySurface);
@@ -716,15 +723,16 @@ private:
         Texture texture(SDL_CreateTextureFromSurface(renderer_.get(), surface.get()), SDL_DestroyTexture);
         check(texture != nullptr, "Could not upload the scene bitmap");
         if (transparent_zero) check(SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND), "Could not blend the scene bitmap");
-        return texture;
+        return {std::move(texture), std::move(frame), kind};
     }
 
-    Texture read_art(disc::Image& image, std::string_view archive_path, mohawk::StillAsset art)
+    cue::Artwork read_art(disc::Image& image, std::string_view archive_path, mohawk::StillAsset art,
+                          cue::ArtKind kind = cue::ArtKind::scene)
     {
         mohawk::Archive archive(image.open_file(archive_path));
         mohawk::IndexedPalette palette{};
         mohawk::apply_palette(palette, archive.read("tPAL", art.palette));
-        return make_art(mohawk::decode_bitmap(archive.read("tBMP", art.bitmap)), palette);
+        return make_art(mohawk::decode_bitmap(archive.read("tBMP", art.bitmap)), palette, kind);
     }
 
     void load_scene(disc::Image& image, const Scene& scene, bool allow_clipping = false)
@@ -1147,7 +1155,7 @@ private:
                 return entry.artwork.bitmap == position.document;
             });
             if (document == documents.end()) throw std::runtime_error("The saved document is missing");
-            office.document = read_art(disc.image, disc.graphics, document->artwork);
+            office.document = read_art(disc.image, disc.graphics, document->artwork, cue::ArtKind::evidence);
             office.document_id = document->artwork.bitmap;
             office.detail = document->title;
         }
@@ -1207,7 +1215,7 @@ private:
         auto data = std::make_shared<story::Data>(first.image);
         std::clog << "Disc profile | " << data->sets.size() << " sets | " << data->questions.size()
                   << " questions | initial score " << data->profile.initial << '\n';
-        return story::Screen(renderer_.get(), first.image, std::move(data));
+        return story::Screen(renderer_.get(), artwork_, first.image, std::move(data));
     }
 
     void start_story(bool title)
@@ -1301,6 +1309,7 @@ private:
         // Only replace the picture. The prompt still owns the audio and clock.
         texture_.reset();
         original_frame_ = {};
+        prepared_frame_.rgba.clear();
         background_.reset();
         scene_layers_.clear();
         story_layers_.clear();
@@ -1320,7 +1329,8 @@ private:
         if (title_) {
             if (game.phase == Phase::result) return; // SHARED:11100 is already resident.
             auto& disc = *find_disc(media_, 1);
-            story_art_ = read_art(disc.image, disc.graphics, {profile.title.background, profile.title.palette});
+            story_art_ = read_art(disc.image, disc.graphics, {profile.title.background, profile.title.palette},
+                                  cue::ArtKind::title);
             return;
         }
         if (office_->document) return;
@@ -1413,6 +1423,7 @@ private:
             // Keep the final native video frame while the player chooses.
             audio_.reset();
             movie_.reset();
+            prepared_frame_.rgba.clear();
             frames_.clear();
             movie_path_.clear();
         }
@@ -1787,14 +1798,14 @@ private:
         } else if (title_) {
             const auto& p = g.data->profile.title;
             const SDL_FRect dest{float(p.x+p.shift), 40.f+p.y, float(story_art_->w), float(story_art_->h)};
-            check(SDL_RenderTexture(renderer_.get(), story_art_.get(), nullptr, &dest), "Could not draw title");
+            check(artwork_.draw(story_art_, nullptr, dest), "Could not draw title");
         } else if (office_->document && !playing) {
             render_document();
         } else if (tape && background_ && !story_layers_.empty()) {
             // Match the collection still exactly while switching to moving footage.
             const auto& r = story_layers_.front().position;
             const SDL_FRect dest{float(r.x), 40.f+r.y, float(r.w), float(r.h)};
-            check(SDL_RenderTexture(renderer_.get(), background_.get(), nullptr, &dest), "Could not draw tape backdrop");
+            check(artwork_.draw(background_, nullptr, dest), "Could not draw tape backdrop");
             if (texture_) {
                 const SDL_FRect movie{float(r.x+aperture_.x), 40.f+aperture_.y, float(aperture_.w), float(aperture_.h)};
                 check(SDL_RenderTexture(renderer_.get(), texture_.get(), nullptr, &movie), "Could not draw tape");
@@ -1809,13 +1820,13 @@ private:
             for (const auto& layer : story_layers_) {
                 const auto& r = layer.position;
                 const SDL_FRect dest{float(r.x), 40.f + r.y, float(r.w), float(r.h)};
-                check(SDL_RenderTexture(renderer_.get(), layer.texture.get(), nullptr, &dest), "Could not draw case artwork");
+                check(artwork_.draw(layer.texture, nullptr, dest), "Could not draw case artwork");
             }
             if (g.directed_acquittal) fill_rect({0, 360, 640, 160}, {0, 0, 0, 255});
         } else {
             const auto& p = g.data->profile.office;
             const SDL_FRect dest{float(p.x+p.shift), 40.f+p.y, float(office_->art->w), float(office_->art->h)};
-            check(SDL_RenderTexture(renderer_.get(), office_->art.get(), nullptr, &dest), "Could not draw office");
+            check(artwork_.draw(office_->art, nullptr, dest), "Could not draw office");
         }
         const auto phase = [&]() -> std::string {
             if (playing && status_ == "Finish or skip the scene first") return "Finish or skip first";
@@ -1889,7 +1900,7 @@ private:
         if (office_->shelf == OfficeShelf::documents) {
             const auto& document = office_->catalog.documents[row];
             auto& disc = *find_disc(media_, 1);
-            auto artwork = read_art(disc.image, disc.graphics, document.artwork);
+            auto artwork = read_art(disc.image, disc.graphics, document.artwork, cue::ArtKind::evidence);
             history_.documents.insert(document.artwork.bitmap);
             close_office_preview(story_visible());
             office_->document = std::move(artwork);
@@ -2190,7 +2201,8 @@ private:
         }
         std::vector<SceneLayer> layers;
         for (const auto& layer : artwork) {
-            auto texture = make_art(mohawk::decode_bitmap(graphics.read("tBMP", layer.artwork.bitmap)), palette, layer.overlay);
+            auto texture = make_art(mohawk::decode_bitmap(graphics.read("tBMP", layer.artwork.bitmap)), palette,
+                                    layer.overlay ? cue::ArtKind::overlay : cue::ArtKind::scene);
             const SDL_Rect position{layer.x, layer.y, texture->w, texture->h};
             layers.push_back({std::move(texture), position, layer.overlay});
         }
@@ -2750,10 +2762,17 @@ private:
 
     void clear_movie()
     {
+        video_filter_.reset_history();
+        movie_audio_bytes_ = 0;
+        video_delay_ = 0;
+#ifdef IN1D_STORY_TEST
+        test_presentations_ = 0;
+#endif
         audio_.reset();
         movie_.reset();
         texture_.reset();
         original_frame_ = {};
+        prepared_frame_.rgba.clear();
         frames_.clear();
         movie_path_.clear();
         movie_composition_.reset();
@@ -2765,8 +2784,14 @@ private:
     void fill()
     {
         constexpr auto audio_ahead = cue::audio_rate * cue::audio_channels * sizeof(float) / 3;
+        // A QuickTime audio packet can cover almost a second. After a slow
+        // GPU frame, read far enough to let present_frames pick the newest
+        // due image even if the audio queue already satisfies its threshold.
+        const bool catch_up = playing_ && video_filter_.neural();
+        const double due = catch_up ? playhead() - video_delay_ : 0.;
         while (!end_ && frames_.size() < 8 &&
-               (frames_.empty() || !audio_ || SDL_GetAudioStreamQueued(audio_.get()) < static_cast<int>(audio_ahead))) {
+               (frames_.empty() || (catch_up && frames_.back().seconds < due) || !audio_ ||
+                SDL_GetAudioStreamQueued(audio_.get()) < static_cast<int>(audio_ahead))) {
             samples_.clear();
             end_ = !movie_->advance(frames_, samples_);
             if (audio_ && !samples_.empty()) {
@@ -2774,6 +2799,7 @@ private:
                 if (samples_.size() > limit / sizeof(float)) throw std::runtime_error("Movie audio packet is too large");
                 check(SDL_PutAudioStreamData(audio_.get(), samples_.data(), static_cast<int>(samples_.size() * sizeof(float))),
                     "Could not queue movie audio");
+                movie_audio_bytes_ += samples_.size() * sizeof(float);
             }
             if (end_ && audio_) check(SDL_FlushAudioStream(audio_.get()), "Could not finish movie audio");
         }
@@ -2782,12 +2808,23 @@ private:
     void upload(cue::VideoFrame frame)
     {
         original_frame_ = std::move(frame);
-        refresh_video();
+        if (!prepared_frame_.rgba.empty() && prepared_frame_.seconds == original_frame_.seconds) {
+            update_texture(prepared_frame_);
+            prepared_frame_.rgba.clear();
+        } else {
+            refresh_video();
+        }
     }
 
     void refresh_video()
     {
-        const auto& frame = video_filter_.apply(original_frame_);
+        // A filter change must also invalidate the next queued image.
+        prepared_frame_.rgba.clear();
+        update_texture(video_filter_.apply(original_frame_));
+    }
+
+    void update_texture(const cue::VideoFrame& frame)
+    {
         if (!texture_ || texture_->w != frame.width || texture_->h != frame.height) {
             texture_.reset(SDL_CreateTexture(renderer_.get(), SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, frame.width, frame.height));
             check(texture_ != nullptr, "Could not create the movie texture");
@@ -2805,6 +2842,14 @@ private:
     void set_playing(bool play)
     {
         if (playing_ == play) return;
+        // Restore a new backdrop once, before starting the movie clock. The
+        // first OpenGL shader compilation can take several frame intervals.
+        if (play && video_filter_.mode() == cue::VideoMode::remastered) {
+            if (background_) artwork_.texture(background_);
+            for (const auto& layer : scene_layers_) artwork_.texture(layer.texture);
+            if (!texture_ && !background_ && scene_layers_.empty())
+                for (const auto& layer : story_layers_) artwork_.texture(layer.texture);
+        }
         paused_at_ = playhead();
         clock_ = SDL_GetTicksNS();
         playing_ = play;
@@ -2852,14 +2897,51 @@ private:
         throw std::runtime_error("Unknown scene wait");
     }
 
+    // Audio hardware and the game clock can run at slightly different rates.
+    // Follow the movie stream's input consumption, which SDL reports in
+    // blocks. Smooth the difference and limit each tick to a 1 ms change.
+    // Keep the last estimate as audio drains. Scene timers, MIDI, prompts
+    // and movies without a soundtrack continue using the game clock.
+    double video_time(double now)
+    {
+        if (!video_filter_.neural() || !movie_ || !audio_ || !movie_audio_bytes_) return now;
+        const int queued = SDL_GetAudioStreamQueued(audio_.get());
+        if (queued > 0 && static_cast<std::size_t>(queued) <= movie_audio_bytes_) {
+            constexpr double bytes_per_second = cue::audio_rate * cue::audio_channels * sizeof(float);
+            const double sound = (double(movie_audio_bytes_) - queued) / bytes_per_second;
+            const double step = std::clamp((now - sound - video_delay_) * .04, -.001, .001);
+            video_delay_ = std::clamp(video_delay_ + step, -.25, .25);
+        }
+        return std::max(0., now - video_delay_);
+    }
+
     void present_frames(double now)
     {
+        // At 15 fps a short delay can make two pictures due together.
+        // Preserve the first for one tick when it is less than 1.5 frames
+        // late. A larger backlog still jumps to the latest due picture.
+        const bool keep_pair = video_filter_.neural() &&
+            frames_.size() >= 2 && frames_[0].seconds < frames_[1].seconds &&
+            frames_[1].seconds <= now && now - frames_[0].seconds < .100 &&
+            (frames_.size() == 2 || frames_[2].seconds > now);
         std::optional<cue::VideoFrame> newest;
         while (!frames_.empty() && frames_.front().seconds <= now) {
+#ifdef IN1D_STORY_TEST
+            ++test_presentations_;
+#endif
+            if (newest) prepared_frame_.rgba.clear();
             newest = std::move(frames_.front());
             frames_.pop_front();
+            if (keep_pair) break;
         }
-        if (newest) upload(std::move(*newest));
+        if (newest) {
+            upload(std::move(*newest));
+        } else if (playing_ && !frames_.empty() && prepared_frame_.rgba.empty() &&
+                   video_filter_.neural() && frames_.front().seconds - now <= .075) {
+            // Use an idle tick to filter at most one upcoming frame. Keep the
+            // current texture and timestamp until that frame is actually due.
+            prepared_frame_ = video_filter_.apply(frames_.front());
+        }
     }
 
     void playback()
@@ -2873,7 +2955,7 @@ private:
         }
         if (movie_) fill();
         const auto now = playhead();
-        present_frames(now);
+        present_frames(video_time(now));
         if (scene_sequence_) {
             if (scene_sequence_->cutaway_at && now >= *scene_sequence_->cutaway_at)
                 show_prompt_pose(*scene_sequence_);
@@ -2973,28 +3055,24 @@ private:
             settings_.save(settings_file_);
             break;
         }
-        case Action::original: case Action::soft: case Action::ai: {
+        case Action::original: case Action::soft: case Action::ai: case Action::remastered: {
             const auto mode = command == Action::original ? cue::VideoMode::original :
-                              command == Action::soft ? cue::VideoMode::soft : cue::VideoMode::ai;
+                              command == Action::soft ? cue::VideoMode::soft :
+                              command == Action::ai ? cue::VideoMode::ai : cue::VideoMode::remastered;
             // Selecting an already active fallback or command-line override
             // is also an explicit preference for the next session.
             settings_.video = mode;
             settings_.save(settings_file_);
             if (mode == video_filter_.mode()) break;
             // First shader compilation can take longer than a video frame.
-            const bool resume = playing_ && mode == cue::VideoMode::ai;
+            const bool resume = playing_ && (mode == cue::VideoMode::ai || mode == cue::VideoMode::remastered);
             if (resume) set_playing(false);
+            video_delay_ = 0;
             video_filter_.select(mode);
             if (texture_) refresh_video();
             if (resume) set_playing(true);
             break;
         }
-        case Action::denoise:
-            video_filter_.denoise = !video_filter_.denoise;
-            settings_.denoise = video_filter_.denoise;
-            settings_.save(settings_file_);
-            if (texture_ && video_filter_.mode() == cue::VideoMode::ai) refresh_video();
-            break;
         }
     }
 
@@ -3371,10 +3449,10 @@ private:
             fill_rect(scene, {0, 0, 0, 255});
             for (const auto& layer : scene_layers_) {
                 const auto destination = place(layer.position);
-                check(SDL_RenderTexture(renderer_.get(), layer.texture.get(), nullptr, &destination), "Could not draw the scene layer");
+                check(artwork_.draw(layer.texture, nullptr, destination), "Could not draw the scene layer");
             }
         } else {
-            check(SDL_RenderTexture(renderer_.get(), background_.get(), nullptr, &scene), "Could not draw the scene");
+            check(artwork_.draw(background_, nullptr, scene), "Could not draw the scene");
         }
 
         SDL_Rect visible;
@@ -3401,7 +3479,7 @@ private:
             const auto bar = document_bar();
             const SDL_FRect dest{float(bar.layout.center_x - document.w / 2),
                 40.f + bar.layout.center_y - int(visible) / 2, source.w, visible};
-            check(SDL_RenderTexture(renderer_.get(), office_->document.get(), &source, &dest), "Could not draw the document");
+            check(artwork_.draw(office_->document, &source, dest), "Could not draw the document");
             if (!bar.steps) return;
             const auto control = [&](story::Id id, const SDL_FRect& area) {
                 const bool hot = SDL_PointInRectFloat(&story_->mouse, &area) ||
@@ -3420,7 +3498,7 @@ private:
         const auto bounds = office_preview;
         const SDL_FRect destination{bounds.x + (bounds.w - width) / 2,
             bounds.y + (bounds.h - height) / 2, width, height};
-        check(SDL_RenderTexture(renderer_.get(), office_->document.get(), &source, &destination), "Could not draw the document");
+        check(artwork_.draw(office_->document, &source, destination), "Could not draw the document");
 
         if (visible < document.h) {
             const SDL_FRect track{bounds.x + bounds.w - 5, bounds.y, 4, bounds.h};
@@ -3471,7 +3549,7 @@ private:
         } else if (movie_) {
             render_video(office_preview);
         } else {
-            render_fitted(office_->art.get(), office_preview);
+            render_fitted(artwork_.texture(office_->art), office_preview);
         }
     }
 
@@ -3508,7 +3586,7 @@ private:
         fill_rect(preview_back, {44, 56, 72, 255});
         text(preview_back.x + 15, preview_back.y + 9, "Back");
         if (movie_ || background_ || texture_) render_video(office_preview);
-        else render_fitted(interview_->art ? interview_->art.get() : office_->art.get(), office_preview);
+        else render_fitted(artwork_.texture(interview_->art ? interview_->art : office_->art), office_preview);
     }
 
     int bar_width(std::string_view label) const
@@ -3601,9 +3679,10 @@ private:
             const auto mode = video_filter_.mode();
             if ((item.action == Action::original && mode == cue::VideoMode::original) ||
                 (item.action == Action::soft && mode == cue::VideoMode::soft) ||
-                (item.action == Action::ai && mode == cue::VideoMode::ai)) value = "Active";
+                (item.action == Action::ai && mode == cue::VideoMode::ai) ||
+                (item.action == Action::remastered && mode == cue::VideoMode::remastered)) value = "Active";
             if (item.action == Action::ai && video_filter_.ai_unavailable()) value = "N/A";
-            if (item.action == Action::denoise) value = video_filter_.denoise ? "On" : "Off";
+            if (item.action == Action::remastered && video_filter_.remastered_unavailable()) value = "N/A";
             if (story_) story_->menu_shortcut(right, y+6, value, ink);
             else bar_text(right-bar_width(value), y+6, value, ink);
         }
@@ -3675,9 +3754,10 @@ private:
     fs::path disc_file_;
     cue::DiscPaths disc_paths_;
     cue::VideoFilter video_filter_;
-    cue::VideoFrame original_frame_;
+    cue::ArtRenderer artwork_{renderer_.get(), video_filter_};
+    cue::VideoFrame original_frame_, prepared_frame_;
     Texture texture_{nullptr, SDL_DestroyTexture};
-    Texture background_{nullptr, SDL_DestroyTexture};
+    cue::Artwork background_;
     std::vector<SceneLayer> scene_layers_;
     Audio audio_{nullptr, SDL_DestroyAudioStream};
     std::optional<cue::MidiTrack> synthesizer_;
@@ -3705,6 +3785,8 @@ private:
     SDL_Point scene_layer_size_{positioned_scene_width, positioned_scene_height};
     SDL_Rect aperture_{};
     std::uint64_t clock_ = 0;
+    std::uint64_t movie_audio_bytes_ = 0;
+    double video_delay_ = 0;
     double paused_at_ = 0;
     double shown_time_ = 0;
     int menu_ = -1, menu_row_ = -1, hovered_tab_ = -1;
@@ -3724,7 +3806,7 @@ private:
     SDL_Point story_origin_{0, 4};
     std::optional<story::Screen> story_;
     ReelMode reel_mode_ = ReelMode::idle;
-    Texture story_art_{nullptr, SDL_DestroyTexture};
+    cue::Artwork story_art_;
     std::vector<SceneLayer> story_layers_;
     std::deque<std::string> tapes_left_;
 };

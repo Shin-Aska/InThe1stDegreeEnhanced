@@ -16,6 +16,7 @@ std::optional<VideoMode> parse_video_mode(std::string_view name)
     if (name == "original") return VideoMode::original;
     if (name == "soft") return VideoMode::soft;
     if (name == "ai") return VideoMode::ai;
+    if (name == "remastered") return VideoMode::remastered;
     return std::nullopt;
 }
 
@@ -32,8 +33,6 @@ ViewSettings ViewSettings::load(const fs::path& file)
         if (entry.ends_with('\r')) entry.remove_suffix(1);
         if (entry.starts_with("video=")) {
             if (auto mode = parse_video_mode(entry.substr(6))) settings.video = *mode;
-        } else if (entry == "denoise=on" || entry == "denoise=off") {
-            settings.denoise = entry == "denoise=on";
         } else if (entry == "fullscreen=on" || entry == "fullscreen=off") {
             settings.fullscreen = entry == "fullscreen=on";
         }
@@ -48,8 +47,9 @@ void ViewSettings::save(const fs::path& file) const
         const storage::SaveStage stage(file);
         const auto temporary = stage.directory / "save";
         std::ofstream output(temporary, std::ios::binary);
-        output << "video=" << (video == VideoMode::ai ? "ai" : video == VideoMode::soft ? "soft" : "original")
-               << "\ndenoise=" << (denoise ? "on" : "off")
+        const auto mode = video == VideoMode::remastered ? "remastered" :
+                          video == VideoMode::ai ? "ai" : video == VideoMode::soft ? "soft" : "original";
+        output << "video=" << mode
                << "\nfullscreen=" << (fullscreen ? "on" : "off") << '\n';
         output.close();
         if (!output) throw std::runtime_error("Could not write the settings file");

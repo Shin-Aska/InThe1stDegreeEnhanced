@@ -22,9 +22,12 @@ std::uint8_t channel(float value)
 
 // Give neighboring pixels less weight across color boundaries. This is spatial
 // only, so a cut, a skipped frame or a tape change leaves no image history.
-void smooth(const VideoFrame& frame, VideoFrame& target, bool soft)
+void smooth(const VideoFrame& frame, VideoFrame& target, VideoMode mode)
 {
     const int w = frame.width, h = frame.height, stride = 4 * w;
+    // The restoration models already suppress compression artifacts. Restrict
+    // the extra smoothing to small color differences to preserve facial edges.
+    const float range = mode == VideoMode::remastered ? 512.f : 8400.f;
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             const int i = y * stride + 4 * x;
@@ -32,7 +35,7 @@ void smooth(const VideoFrame& frame, VideoFrame& target, bool soft)
             float dr = 0, dg = 0, db = 0, weight = 1, edge = 0;
             for (const int offset : {x ? -4 : 0, x+1 < w ? 4 : 0, y ? -stride : 0, y+1 < h ? stride : 0}) {
                 const float r = float(p[offset] - p[0]), g = float(p[offset+1] - p[1]), b = float(p[offset+2] - p[2]);
-                const float distance = 1 + (r*r + 2*g*g + b*b) / 8400.f;
+                const float distance = 1 + (r*r + 2*g*g + b*b) / range;
                 const float amount = 1.1f / (distance * distance);
                 dr += r * amount;
                 dg += g * amount;
@@ -41,7 +44,7 @@ void smooth(const VideoFrame& frame, VideoFrame& target, bool soft)
                 edge -= .299f*r + .587f*g + .114f*b;
             }
             // The network already restores local contrast.
-            const float detail = soft ? .0125f * edge : 0.f;
+            const float detail = mode == VideoMode::soft ? .0125f * edge : 0.f;
             auto* out = target.rgba.data() + i;
             out[0] = channel(p[0] + dr/weight + detail);
             out[1] = channel(p[1] + dg/weight + detail);
@@ -67,6 +70,13 @@ void double_line(const Input* line, int count, int step, Store store)
 
 } // namespace
 
+const VideoFrame& VideoFilter::denoised(const VideoFrame& source)
+{
+    resize(smoothed_, source, 1);
+    smooth(source, smoothed_, mode_);
+    return smoothed_;
+}
+
 const VideoFrame& VideoFilter::apply(const VideoFrame& frame)
 {
     if (mode_ == VideoMode::original) return frame;
@@ -75,13 +85,9 @@ const VideoFrame& VideoFilter::apply(const VideoFrame& frame)
         frame.width * frame.height > 1024 * 1024) return frame;
 
     resize(output_, frame, 2);
-    if (mode_ == VideoMode::ai) {
-        if (denoise) {
-            resize(smoothed_, frame, 1);
-            smooth(frame, smoothed_, false);
-        }
+    if (neural()) {
         try {
-            upscale(denoise ? smoothed_ : frame);
+            upscale(frame);
             return output_;
         } catch (const std::runtime_error& error) {
             fallback(error.what());
@@ -89,7 +95,7 @@ const VideoFrame& VideoFilter::apply(const VideoFrame& frame)
     }
 
     resize(smoothed_, frame, 1);
-    smooth(frame, smoothed_, true);
+    smooth(frame, smoothed_, VideoMode::soft);
     const int stride = output_.width * 4;
     horizontal_.resize(stride * frame.height);
     for (int y = 0; y < frame.height; ++y) {

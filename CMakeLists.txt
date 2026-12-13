@@ -39,7 +39,7 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fsrcnnx.inc"
     DEPENDS "${embed_shader}" "${fsrcnnx}" VERBATIM)
 add_library(cue_runtime STATIC src/cue_movie.cpp src/quicktime_edits.cpp src/story_screen.cpp
     src/case_checkpoint.cpp src/courtroom_rules.cpp src/disc_paths.cpp
-    src/video_filter.cpp src/neural_upscale.cpp src/view_settings.cpp
+    src/video_filter.cpp src/neural_upscale.cpp src/view_settings.cpp src/artwork.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/fsrcnnx.inc")
 target_include_directories(cue_runtime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(cue_runtime SYSTEM PUBLIC "${FFMPEG_INCLUDE_DIR}")

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
+#include "artwork.hpp"
 #include "case_checkpoint.hpp"
 #include "disc_case.hpp"
 #include "disc_font.hpp"
@@ -34,7 +35,7 @@ struct Display {
 
 class Screen {
 public:
-    Screen(SDL_Renderer* renderer, disc::Image& disc, std::shared_ptr<const Data> data);
+    Screen(SDL_Renderer* renderer, cue::ArtRenderer& artwork, disc::Image& disc, std::shared_ptr<const Data> data);
     Game game;
     std::optional<Game> next;
     std::optional<Action> confirm;
@@ -61,7 +62,8 @@ public:
 private:
     SDL_Renderer* renderer;
     Font normal, large;
-    std::map<Id, Texture> images;
+    cue::ArtRenderer* artwork;
+    std::map<Id, cue::Artwork> images;
     SDL_Color label_color{}, selected_color{}, disabled_color{};
     void rect(SDL_FRect box, SDL_Color color);
     bool add(SDL_FRect box, Action action, Id value = 0);

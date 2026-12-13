@@ -12,10 +12,115 @@ struct StoryDriver {
     Player& player;
     fs::path output;
     bool capture;
+    bool review_art = false;
 
     void require(bool ok, std::string why)
     {
         if (!ok) throw std::runtime_error(why + " [" + player.status_ + "]");
+    }
+
+    // Optional hardware test. Run with the two discs and SDL_AUDIO_DRIVER=dummy
+    // to measure the real player loop without playing sound through the speakers.
+    void benchmark(std::span<char*> movies)
+    {
+        std::ofstream report(output / "remastered-playback.csv");
+        require(bool(report), "Cannot write playback timing");
+        report << "movie,pts,work_ms,lateness_ms,audio_minus_video_ms,skipped,queued_ms,video_delay_ms,face_applied,preparation_ms\n";
+        const auto mode = player.video_filter_.mode();
+        const bool smart = mode == cue::VideoMode::ai;
+        require(player.video_filter_.neural() && !player.video_filter_.face_unavailable(), "GPU filter unavailable");
+        std::cout << "SDL renderer " << SDL_GetRendererName(player.renderer_.get())
+                  << ", audio driver " << SDL_GetCurrentAudioDriver() << std::endl;
+        constexpr double byte_rate = cue::audio_rate * cue::audio_channels * sizeof(float);
+        for (const auto path : movies) {
+            const auto start = SDL_GetTicksNS();
+            player.open_movie(path);
+            require(player.texture_ && player.audio_, "Expected timed movie with sound");
+            const auto first_ready = SDL_GetTicksNS();
+            std::size_t consumed = 0;
+            std::size_t shown = 0;
+            double preparation_ms = 0;
+            do {
+                if (shown) {
+                    SDL_Event event;
+                    if (SDL_WaitEventTimeout(&event, 8))
+                        while (SDL_PollEvent(&event)) {}
+                }
+                const auto prior_pts = player.shown_time_;
+                const auto before = shown ? SDL_GetTicksNS() : first_ready;
+                if (shown) player.playback();
+                player.render();
+                check(SDL_RenderPresent(player.renderer_.get()), "Could not present frame");
+                const auto after = SDL_GetTicksNS();
+                require(player.video_filter_.mode() == mode && !player.video_filter_.face_unavailable(), "GPU filter dropped out");
+                require(player.playhead() < player.movie_->duration()+3, "Audio stream did not drain");
+                if (player.test_presentations_ == consumed) {
+                    require(shown > 0, "No frame at time zero");
+                    require(player.shown_time_ == prior_pts, "Prepared frame was shown early");
+                    if (preparation_ms == 0 && !player.prepared_frame_.rgba.empty())
+                        preparation_ms = (after-before)/1e6;
+                    continue;
+                }
+                require(player.prepared_frame_.rgba.empty(), "Presented frame left stale pixels in the queue");
+                const int queued = SDL_GetAudioStreamQueued(player.audio_.get());
+                require(queued >= 0, "Cannot read the queued audio");
+                const double sound = (double(player.movie_audio_bytes_) - queued) / byte_rate;
+                const auto skipped = player.test_presentations_ - consumed - 1;
+                const double pts = player.shown_time_;
+                report << path << ',' << pts << ',' << preparation_ms + (after-before)/1e6 << ','
+                       << (player.playhead()-pts)*1000 << ',' << (sound-pts)*1000 << ','
+                       << skipped << ',' << queued*1000/byte_rate << ',' << player.video_delay_*1000
+                       << ',' << player.video_filter_.face_applied() << ',' << preparation_ms << '\n';
+                preparation_ms = 0;
+                consumed = player.test_presentations_;
+                ++shown;
+            } while (player.playing_);
+            report.flush();
+            std::cout << path << " first frame " << (first_ready-start)/1e6 << " ms, presented "
+                      << shown << " of " << consumed << ", decoded audio "
+                      << player.movie_audio_bytes_/byte_rate << " s" << std::endl;
+            require(player.end_ && player.frames_.empty() && player.audio_finished(), "Premature playback end");
+            const auto last = player.shown_time_;
+            player.action(Action::original);
+            require(player.texture_->w == player.original_frame_.width, "Original size lost");
+            player.action(smart ? Action::ai : Action::remastered);
+            require(player.shown_time_ == last && player.texture_->w == 2*player.original_frame_.width &&
+                    !player.playing_, "Mode switch moved the paused movie");
+            const bool face = player.video_filter_.face_applied();
+            player.action(smart ? Action::remastered : Action::ai);
+            require(player.video_filter_.face_applied() == face && !player.video_filter_.face_unavailable() &&
+                    player.shown_time_ == last && !player.playing_, "Mode switch changed the paused face match");
+            player.action(smart ? Action::ai : Action::remastered);
+        }
+
+        const auto& cache = player.artwork_.stats();
+        std::cout << "Movie backdrops " << cache.neural << ", cache hits " << cache.hits
+                  << ", fallback " << cache.fallback << ", bytes " << cache.bytes << std::endl;
+        require(cache.bytes<=cue::ArtRenderer::budget && cache.fallback==0, "Backdrop cache failure");
+
+        // Replay two isolated delays after timing has ended, without relying
+        // on a particular OS scheduling pause during the benchmark.
+        const double start = player.shown_time_ + 1;
+        const auto queue = [&](int n) {
+            auto frame = player.original_frame_;
+            frame.seconds = start + n / 15.;
+            player.frames_.push_back(std::move(frame));
+        };
+        queue(0);
+        queue(1);
+        player.prepared_frame_ = player.video_filter_.apply(player.frames_.front());
+        player.present_frames(start + .075);
+        require(player.shown_time_ == start && player.frames_.size() == 1 &&
+                player.prepared_frame_.rgba.empty(), "Short delay dropped a prepared frame");
+        player.present_frames(start + .085);
+        require(player.shown_time_ == start + 1/15. && player.frames_.empty(), "Did not recover next tick");
+        queue(2);
+        queue(3);
+        queue(4);
+        player.prepared_frame_ = player.video_filter_.apply(player.frames_.front());
+        player.present_frames(start + .280);
+        require(player.shown_time_ == start + 4/15. && player.frames_.empty() &&
+                player.prepared_frame_.rgba.empty(), "Large stall kept an outdated picture");
     }
 
     static void check_view_settings(const fs::path& directory)
@@ -26,46 +131,66 @@ struct StoryDriver {
         {
             Player first({}, file);
             StoryDriver ui{first, directory, false};
-            ui.require(first.settings_.video == ai && first.video_filter_.denoise &&
+            ui.require(first.settings_.video == ai &&
                        first.video_filter_.mode() == soft && first.video_filter_.ai_unavailable(),
-                       "First launch should request AI with denoising and fall back on the dummy driver");
+                       "First launch should request Smart Upscale and fall back on the dummy driver");
             ui.require(!fs::exists(file), "Fallback changed the preference on disk");
+            ui.require(std::size(view_items) == 8 && view_items[6].action == Action::ai &&
+                       view_items[7].action == Action::remastered, "Unexpected View menu entries");
+            ui.key(SDLK_V, SDL_KMOD_ALT);
+            ui.key(SDLK_END);
+            ui.require(first.menu_row_ == 7 && first.menu_item(310, menu_height + menu_padding +
+                       8.5f * menu_row_height) == -1, "Removed controls still respond to input");
+            ui.key(SDLK_UP);
+            ui.key(SDLK_RETURN);
+            ui.require(cue::ViewSettings::load(file).video == ai, "Could not select Smart Upscale");
             ui.key(SDLK_V, SDL_KMOD_ALT);
             ui.key(SDLK_END);
             ui.key(SDLK_RETURN);
-            const auto saved = cue::ViewSettings::load(file);
-            ui.require(saved.video == ai && !saved.denoise, "Denoise saved the fallback instead of AI");
+            ui.require(cue::ViewSettings::load(file).video == remastered &&
+                       first.video_filter_.remastered_unavailable() && first.video_filter_.mode() == soft,
+                       "Remastered did not retain its preference after fallback");
+        }
+        std::ofstream(file, std::ios::app) << "denoise=off\nface_detail=off\n";
+        {
+            Player first({}, file);
+            StoryDriver ui{first, directory, false};
+            ui.require(first.video_filter_.remastered_unavailable() && !first.video_filter_.ai_unavailable() &&
+                       first.settings_.video == remastered, "AI Remaster did not retry on restart");
             first.action(Action::soft);
             ui.key(SDLK_F11);
+            std::ifstream input(file);
+            std::string line;
+            while (std::getline(input, line))
+                ui.require(!line.starts_with("denoise=") && !line.starts_with("face_detail="),
+                           "Retired enhancement settings were saved");
         }
         {
             Player second({}, file);
             StoryDriver ui{second, directory, false};
             ui.require(second.video_filter_.mode() == soft && !second.video_filter_.ai_unavailable() &&
-                       !second.video_filter_.denoise && (SDL_GetWindowFlags(second.window_.get()) & SDL_WINDOW_FULLSCREEN),
+                       (SDL_GetWindowFlags(second.window_.get()) & SDL_WINDOW_FULLSCREEN),
                        "View settings did not survive restart");
             ui.key(SDLK_F11);
             second.action(Action::original);
-            second.action(Action::denoise);
         }
         {
             Launch options;
             options.video = soft;
-            options.no_denoise = true;
             Player temporary(options, file);
             StoryDriver ui{temporary, directory, false};
-            ui.require(temporary.video_filter_.mode() == soft && !temporary.video_filter_.denoise, "Session overrides ignored");
+            ui.require(temporary.video_filter_.mode() == soft, "Session override ignored");
         }
         {
             Player restored({}, file);
             StoryDriver ui{restored, directory, false};
-            ui.require(restored.video_filter_.mode() == original && restored.video_filter_.denoise &&
+            ui.require(restored.video_filter_.mode() == original &&
                        !(SDL_GetWindowFlags(restored.window_.get()) & SDL_WINDOW_FULLSCREEN),
                        "A launch override overwrote a saved preference");
         }
-        std::ofstream(file) << "video=unknown\ndenoise=invalid\nunknown=ignored\n";
+        std::ofstream(file) << "video=unknown\ndenoise=invalid\nface_detail=invalid\nunknown=ignored\n";
         const auto defaults = cue::ViewSettings::load(file);
-        if (defaults.video != ai || !defaults.denoise || defaults.fullscreen)
+        if (defaults.video != ai || defaults.fullscreen)
             throw std::runtime_error("Bad preferences did not recover the defaults");
     }
 
@@ -196,9 +321,71 @@ struct StoryDriver {
         fs::remove(launch.case_file);
     }
 
+    // Optional native-driver audit. Render both ways at the same playhead.
+    // The source artwork must always retain its original layout and hit areas.
+    void compare_art(const std::string& name)
+    {
+        using enum cue::VideoMode;
+        if (player.video_filter_.mode()!=original || !player.story_) return;
+        const auto buttons = player.story_->buttons;
+        const auto shown = player.shown_time_;
+        const auto save = [&](const char* suffix) {
+            const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> pixels(
+                SDL_RenderReadPixels(player.renderer_.get(), nullptr), SDL_DestroySurface);
+            const auto path = (output / (name + suffix + ".bmp")).string();
+            require(pixels && SDL_SaveBMP(pixels.get(), path.c_str()), "Could not capture artwork");
+        };
+        const auto compare_layout = [&] {
+            const auto& current = player.story_->buttons;
+            require(buttons.size()==current.size() && shown==player.shown_time_, "Remaster moved the scene");
+            for (std::size_t i=0; i<buttons.size(); ++i) {
+                const auto& a = buttons[i];
+                const auto& b = current[i];
+                require(a.action==b.action && a.value==b.value && a.area.x==b.area.x && a.area.y==b.area.y &&
+                        a.area.w==b.area.w && a.area.h==b.area.h, "Remaster moved a hit area");
+            }
+        };
+        save("-original");
+        const auto start = SDL_GetTicksNS();
+        player.video_filter_.select(remastered);
+        require(player.video_filter_.mode()==remastered, "No remaster backend for artwork audit");
+        // Save the exact held texture. The story tests use its identity to
+        // check that interrupting an audio preview preserves the picture.
+        auto held_texture = std::move(player.texture_);
+        if (held_texture) player.refresh_video();
+        player.render();
+        const auto first = SDL_GetTicksNS();
+        compare_layout();
+        const auto builds = player.artwork_.stats().builds;
+        player.render();
+        const auto repeat = SDL_GetTicksNS();
+        require(builds==player.artwork_.stats().builds, "Stationary screen re-ran artwork filter");
+        compare_layout();
+        save("-remastered");
+        if (name == "menu-view") {
+            require(!player.video_filter_.face_unavailable(), "Missing AI Remaster face model");
+            player.video_filter_.select(ai);
+            require(player.video_filter_.mode() == ai && !player.video_filter_.face_unavailable(),
+                    "Missing Smart Upscale face model");
+            player.render();
+            save("-smart");
+        }
+        player.video_filter_.select(original);
+        player.texture_ = std::move(held_texture);
+        player.render();
+        compare_layout();
+        const auto& s = player.artwork_.stats();
+        std::ofstream log(output / "art.csv", std::ios::app);
+        log << name << ',' << (first-start)/1e6 << ',' << (repeat-first)/1e6 << ',' << s.builds << ','
+            << s.hits << ',' << s.neural << ',' << s.portraits << ',' << s.fallback << ',' << s.bytes
+            << ',' << s.evictions << ',' << s.peak_ms << ',' << buttons.size() << '\n';
+        require(s.bytes<=cue::ArtRenderer::budget && s.fallback==0, "Artwork fell back or exceeded budget");
+    }
+
     void inspect(std::string name)
     {
         player.render();
+        if (review_art) compare_art(name);
         if (!capture) return;
         const auto path = (output / (name + ".bmp")).string();
         const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> pixels(
@@ -346,6 +533,7 @@ struct StoryDriver {
             click(A::document, i);
             at(0);
             const auto id = player.office_->document_id;
+            if (review_art) inspect("evidence-" + std::to_string(id));
             const int limit = id < 357 ? 0 : id == 359 ? 259 : 285;
             const auto bar = player.document_bar();
             require(bar.limit == limit && bar.track.y == 100 && bar.track.h == 360 &&
@@ -578,12 +766,6 @@ struct StoryDriver {
         require(player.video_filter_.mode() == cue::VideoMode::soft &&
                 player.texture_->w == 512 && player.texture_->h == 384, "Soft did not refresh paused frame");
         inspect("ruby-street-soft");
-        key(SDLK_V, SDL_KMOD_ALT);
-        key(SDLK_END);
-        key(SDLK_RETURN);
-        require(!player.video_filter_.denoise && player.video_filter_.mode() == cue::VideoMode::soft,
-                "Toggling Denoise AI changed the filter");
-        player.action(Action::denoise);
         pointer(SDL_EVENT_MOUSE_BUTTON_UP, 310, 20);
         pointer(SDL_EVENT_MOUSE_BUTTON_UP, 310, menu_height + menu_padding + 4.5f*menu_row_height);
         require(player.video_filter_.mode() == cue::VideoMode::original && player.texture_->w == 256 &&
@@ -629,6 +811,10 @@ struct StoryDriver {
     {
         using namespace routes;
         require(player.story_playing(), "Missing startup");
+        if (review_art) {
+            require(SDL_SetWindowSize(player.window_.get(), 1280, 1040), "Review window resize failed");
+            std::ofstream(output / "art.csv") << "scene,first_ms,repeat_ms,builds,hits,neural,portraits,fallback,bytes,evictions,peak_ms,buttons\n";
+        }
         key(SDLK_P, SDL_KMOD_ALT);
         inspect("menu-playback");
         key(SDLK_RETURN);
@@ -948,6 +1134,10 @@ struct StoryDriver {
         final_frame();
         key(SDLK_T, SDL_KMOD_CTRL);
         require(player.browsing_ && player.browsing_tapes_, "Ctrl+T did not open the tape browser");
+        if (review_art) {
+            const auto& stats = player.artwork_.stats();
+            if (!stats.neural || !stats.portraits || !stats.hits) throw std::runtime_error("Missing art coverage");
+        }
     }
 };
 } // namespace
@@ -958,7 +1148,9 @@ int main(int argc, char** argv) try {
     const auto enabled = [&](std::string_view flag) {
         return std::ranges::any_of(args, [flag](const char* arg) { return flag == arg; });
     };
-    Sdl init(enabled("--audio"));
+    const bool smart = argc >= 6 && std::string_view(argv[3]) == "--benchmark-smart";
+    const bool benchmark = smart || (argc >= 6 && std::string_view(argv[3]) == "--benchmark-remastered");
+    Sdl init(benchmark || enabled("--audio"));
     const fs::path output(argv[2]);
     fs::create_directories(output);
     if (std::string_view(argv[1]) == "--test-view") {
@@ -971,10 +1163,19 @@ int main(int argc, char** argv) try {
     }
     Launch launch;
     launch.case_file = output / "verdict.save";
+    if (benchmark) {
+        launch.video = smart ? cue::VideoMode::ai : cue::VideoMode::remastered;
+        launch.hidden = true;
+        Player session(launch, {});
+        session.open_discs(std::array{fs::path(argv[1]), fs::path(argv[4])}, OpenMode::preview);
+        StoryDriver{session, output, false}.benchmark(std::span{argv+5, std::size_t(argc-5)});
+        return 0;
+    }
     launch.video = cue::VideoMode::original;
+    launch.hidden = enabled("--review-art");
     Player player(launch, {});
     player.open_discs(std::array{fs::path(argv[1])});
-    StoryDriver{player, output, enabled("--capture")}.play();
+    StoryDriver{player, output, enabled("--capture"), launch.hidden}.play();
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
