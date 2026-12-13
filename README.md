@@ -23,6 +23,28 @@ The [player guide](docs/playing.md) covers controls, saves, music and trial proc
 
 Build from the repository root. CMake downloads and checks GeneralUser GS 2.0.3 at configure time. To use an offline copy, set `-DIN1D_GENERALUSER_DIR=/path/to/cache` with `GeneralUser-GS.sf2` and its `LICENSE.txt` in that folder. To omit the download and bank, set `-DIN1D_BUNDLE_GENERALUSER=OFF` when configuring CMake. The SVG in `packaging/` generates the Windows, Linux and SDL window icons.
 
+### VS Code and CLion
+
+Open the folder containing `CMakeLists.txt`. Both editors share [the same build and test runner](tools/tasks.py).
+
+* **VS Code on Windows** — Open **Run and Debug** (Ctrl+Shift+D), select **Run Windows** and press **F5**. The [launch configuration](.vscode/launch.json) uses the built-in JavaScript Debug Terminal to build and start the native player. It works without a C++ debugger. To run directly from the task list, choose **Terminal → Run Task → Run Windows**.
+* **Native debugging in VS Code** — Install the recommended [C/C++ extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools) and choose **Debug Windows (C++)** for breakpoints, or **Run Linux** with GDB on Linux. Both build the game first.
+* **CLion** — Use the **Run** configuration selector with the bundled Shell Script plugin enabled.
+
+| Task | Action |
+| --- | --- |
+| Build Windows | Compile with MSVC and Ninja in `build/windows` |
+| Build Linux | Compile with CMake and Ninja in `build/linux` |
+| Run Windows | Refresh the Windows build and launch `InThe1stDegreeEnhanced.exe` |
+| Run Linux | Refresh the Linux build and launch `inthe1stdegreeenhanced` |
+| Run all tests | Refresh the current platform's build and run CTest with failure output |
+
+Choose the task for the OS running the editor or its remote workspace. Editor builds use `RelWithDebInfo` for optimized playback with debug symbols. Release packaging uses `Release`.
+
+Install the native dependencies below first. Windows needs `python` on PATH and the Python 3.12 launcher. Linux uses `python3`. For the shared CLion test command, make `python` available on Linux by activating the virtual environment or installing `python-is-python3` on Debian. The runner reuses a prepared `.venv` or creates its own icon environment in the build folder. Set `IN1D_GENERALUSER_DIR` in the editor environment to use a local SoundFont cache.
+
+**Run all tests** automatically includes the original-disc tests when the player has remembered both standard CUEs in one folder. You can also put them and their images in the ignored `discs/` folder or set `DISC_INSPECT_CUE_DIR` in the editor environment. Without a matching pair, the runner reports that only the media-free tests are enabled. Run tasks use the player's normal disc picker and saved preferences.
+
 ### Windows x64
 
 Install Visual Studio 2022 with **Desktop development with C++**, the Windows SDK, CMake tools and Ninja, plus Git for Windows and Python 3.12. Run in PowerShell from a short checkout path. The script checks the SHA-256 of every SDK and dependency archive, builds shared FFmpeg and FluidSynth libraries, then builds, tests and packages the player.

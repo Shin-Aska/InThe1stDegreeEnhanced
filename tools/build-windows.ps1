@@ -6,7 +6,10 @@ param(
     [string]$DependencyDir,
     [string]$CueDirectory,
     [string]$BankDirectory,
-    [string]$Python = 'python'
+    [string]$Python = 'python',
+    [ValidateSet('Release', 'RelWithDebInfo')]
+    [string]$BuildType = 'Release',
+    [switch]$BuildOnly
 )
 $ErrorActionPreference = 'Stop'
 $SourceDir = (Resolve-Path "$PSScriptRoot/..").Path
@@ -102,11 +105,13 @@ try {
     Pop-Location
 }
 
-$Options = @('-S', $SourceDir, '-B', $BuildDir, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+$Options = @('-S', $SourceDir, '-B', $BuildDir, '-G', 'Ninja', "-DCMAKE_BUILD_TYPE=$BuildType",
     "-DPython3_EXECUTABLE=$Python", "-DSDL3_DIR:PATH=$Root/sdl/SDL3-3.4.22/cmake",
     "-DFFMPEG_ROOT=$Root/ffmpeg", "-DFLUIDSYNTH_ROOT=$Root/fluid", "-DDISC_INSPECT_CUE_DIR=$CueDirectory")
 if ($BankDirectory) { $Options += "-DIN1D_GENERALUSER_DIR=$BankDirectory" }
+if ($BuildOnly) { $Options += '-DBUILD_TESTING=ON' }
 Invoke-BuildTool cmake $Options
 Invoke-BuildTool cmake @('--build', $BuildDir, '--parallel', '6')
+if ($BuildOnly) { return }
 Invoke-BuildTool ctest @('--test-dir', $BuildDir, '--output-on-failure', '--no-tests=error')
 Invoke-BuildTool cpack @('--config', "$BuildDir/CPackConfig.cmake", '-B', "$BuildDir/packages")

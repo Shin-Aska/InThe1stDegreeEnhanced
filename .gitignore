@@ -4,7 +4,10 @@
 /dist/
 /.deps/
 /.vs/
-/.vscode/
+/.vscode/*
+!/.vscode/extensions.json
+!/.vscode/launch.json
+!/.vscode/tasks.json
 /.idea/
 /.venv*/
 CMakeUserPresets.json

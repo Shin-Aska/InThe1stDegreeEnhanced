@@ -1,0 +1,53 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run Windows",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "python tools/tasks.py run-windows",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Debug Windows (C++)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "preLaunchTask": "Build Windows",
+      "program": "${workspaceFolder}/build/windows/InThe1stDegreeEnhanced.exe",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Run Linux",
+      "type": "cppdbg",
+      "request": "launch",
+      "preLaunchTask": "Build Linux",
+      "program": "${workspaceFolder}/build/linux/inthe1stdegreeenhanced",
+      "cwd": "${workspaceFolder}",
+      "MIMode": "gdb",
+      "externalConsole": false
+    },
+    {
+      "name": "Build Windows",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "python tools/tasks.py build-windows",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Build Linux",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "python3 tools/tasks.py build-linux",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Run all tests",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "python3 tools/tasks.py test",
+      "windows": { "command": "python tools/tasks.py test" },
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}
