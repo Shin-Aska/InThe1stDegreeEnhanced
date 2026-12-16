@@ -17,6 +17,31 @@ Older `face_detail` and `denoise` preferences are ignored and disappear on the n
 
 No replacement media, network connection, training cache, Python runtime or new data directory is required. The game reads the original disc images directly in ISO or CUE/BIN format. The app's own window decorations, native file picker and diagnostic text in the standalone browser are outside the disc artwork path.
 
+## Reconstruction at up to 6×
+
+After the movie or still network and any matched portrait have produced a 2× picture, a [second-stage decoder](../src/resolution_weights.inc) reconstructs another three samples along each axis. A 284 × 264 interview becomes 1704 × 1584 and the 640 × 320 office becomes 3840 × 1920. These are the texture sizes before fitting to the window. The original framing, movie timestamps and game coordinates stay unchanged.
+
+The decoder compares neighboring block averages to suppress repeating patterns in flat areas. Five 24-channel convolution layers read local brightness differences. The last layer predicts a 3 × 3 grid of brightness corrections and a shared color correction. The shader limits the mean change in each group and keeps the original opacity path. This stage has no frame history. Earlier networks still handle motion and face alignment. Titles, inputs wider than 640 or taller than 480, and systems where this stage fails keep the 2× result. Protected evidence and interface elements bypass the decoder.
+
+### Training and checks
+
+The 24,324 coefficients were trained on CPU. The first 6× decoder used two 4K ImageGen studies of Ruby and the office. We added eight studies, four from each disc, and set aside the entire Disc 1 loft and Disc 2 courtroom close-up for testing the decoder. The eight training pictures cover portraits, interiors and outdoor scenes.
+
+ImageGen can change an expression, a sign or the framing. Each training pair therefore uses a patch of a study and a reduced version of the same picture. We sampled six scales, including softer inputs passed through the player's 2× models. Fine-tuning used 16,500 steps followed by 6,800 with a stronger penalty for changes in stationary areas. Pairs of consecutive frames from eight disc movies supplied the motion and brightness checks during training. The player uses the resulting weights and reads all pictures from the discs.
+
+We compared the two 6× decoders on the two reserved studies at three scales and two blur levels each. Texture error measures how closely the strength of local brightness gradients matches the study in 12 × 12 patches. Lower values are better. The updated decoder reduced this error in all twelve comparisons.
+
+| Reserved study | Earlier texture error | Updated texture error | Earlier brightness error | Updated brightness error |
+|---|---:|---:|---:|---:|
+| Disc 1 loft | 15.563 | 15.336 | 17.738 | 17.735 |
+| Disc 2 courtroom close-up | 2.210 | 2.077 | 4.448 | 4.340 |
+
+These tests measure reconstruction from reductions of the generated studies. Matching the amount of texture does not guarantee that individual features are correct. Gradient correlation on the close-up fell from 0.613 to 0.601. The live output still resolves less detail than the studies, and the original camera detail is unknown.
+
+On 640 frames from eight actual disc movies, averaging the output back to the disc grid gave a mean absolute brightness error of 2.638 levels out of 255, down from 2.712. On four stills it was nearly unchanged at 3.028 versus 3.024. For movie pixels whose color and four neighbors stayed unchanged, the mean frame-to-frame brightness change at 6× rose from 0.306 to 0.321 levels. Some flicker and compression artifacts remain visible.
+
+On Linux with an RTX 4060, the hidden player ran two movies across both discs with dummy audio. The first SDL OpenGL run skipped four frames during a 379 ms stall. A repeat with OpenGL and a run with SDL software rendering each presented all 489 frames. The 95th percentile of work per frame was 30.0 ms and 34.2 ms respectively. Neural processing ran on the GPU in both cases. The artwork review checked 70 screens without fallback. The earlier Windows and Iris Xe measurements below cover the 2× pipeline only.
+
 ### Still photographs and protected artwork
 
 The [artwork renderer](../src/artwork.cpp) keeps logical coordinates in source pixels. When the player switches modes, the drawing code selects the original texture or its enlarged version and scales any source rectangle by the same amount. It never doubles the size of a button, a movie aperture or the scroll distance of a report. The lower 13 rows of the English title use the same reconstruction as evidence to protect the copyright line. Printed evidence uses the conservative method even when it includes an embedded photograph. A 2 × 2 average recovers the original RGBA values before display scaling or video compression.
@@ -55,7 +80,7 @@ After restoring the scene, Neural Restoration runs a [3,496-parameter model](../
 
 For matched portraits the player emphasizes the eyes and mouth. A [6,388-parameter model](../src/portrait_detail_weights.inc) estimates subtle texture from a fixed pattern aligned with the face. The player uses cubic interpolation to map the result back into the scene. Smart Upscale keeps its previous portrait processing. Both modes still apply noise reduction and automatic face detail.
 
-The two models learned from small patches of ImageGen studies of Ruby and the office. The game uses the trained coefficients and the original discs. Fine texture is inferred and may accentuate compression marks. A 284 × 264 shot of Ruby still produces a 568 × 528 live picture. The larger ImageGen study can invent individual strands of hair and skin detail that the live filter cannot reproduce reliably. Use **Original** to check the source.
+The two models learned from small patches of ImageGen studies of Ruby and the office. The game uses the trained coefficients and the original discs. Fine texture is inferred and may accentuate compression marks. A 284 × 264 shot of Ruby produces a 568 × 528 intermediate picture. The larger ImageGen study can invent individual strands of hair and skin detail that the live filter cannot reproduce reliably. Use **Original** to check the source.
 
 In ten excerpts totaling 832 frames, the player applied portrait processing to the same 560 frames as before. Average contrast at previously visible edges increased by 10.3% overall and 25.5% around tracked eyes and mouths. These measurements describe edge sharpness. They cannot establish the accuracy of inferred details. In regions with identical source pixels and neighbors on consecutive frames, the average frame-to-frame luminance change rose from 0.033 to 0.048 on a 0–255 scale.
 
@@ -150,7 +175,7 @@ Across frames with sound, the median absolute offset was 13.3 ms and the 95th pe
 
 ## Reproduction
 
-For this workspace, the complete local study is in `../research/realtime` relative to the repository root. Its README gives preparatory steps, exact commands, seeds and checks. The dataset preparation tools, decoded frames, teacher models, model checkpoints and media comparisons stay in the research workspace. The player includes the exported coefficients, frame signatures and alignment metadata. The separate still study is documented in the same research directory.
+The original 2× study used a separate `../research/realtime` workspace. The 6× decoder study uses the ignored `research/realtime` directory in the Linux checkout. These private research folders contain preparation tools, checkpoints and comparisons and are outside the release. The player includes the exported coefficients, frame signatures and alignment metadata. The steps below describe the original 2× study.
 
 1. Use the original English CUEs and the offline restoration pipeline with Real-ESRGAN 2×, GFPGAN 1.4 on selected close-ups and motion stabilization. Verify alignment and hash the RGB buffers. Reserve entire test movies before sampling.
 2. Train the 16-channel pilot for 3,200 steps with seed 2381. Widen it to 24 channels and train on the same 335 pairs for 3,200 steps with seed 3091 and the local contrast loss.

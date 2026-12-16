@@ -48,6 +48,7 @@ struct Layer {
 // operate at the source resolution, using four features per RGBA texture.
 #include "remaster_weights.inc"
 #include "still_weights.inc"
+#include "resolution_weights.inc"
 #include "detail_weights.inc"
 #include "portrait_detail_weights.inc"
 #include "reconstruction_weights.inc"
@@ -57,6 +58,7 @@ static_assert(std::size(reconstruction_weights) == 9*(4*16 + 3*16*16 + 16*4) + 4
 static_assert(std::size(detail_weights) == 9*(4*12 + 2*12*12 + 12*4) + 3*12 + 4);
 static_assert(std::size(portrait_detail_weights) == 9*(8*16 + 2*16*16 + 16*4) + 3*16 + 4);
 static_assert(std::size(still_weights) == 24324);
+static_assert(std::size(resolution_weights) == 9*(4*24 + 4*24*24 + 24*12) + 5*24 + 12);
 constexpr int features = remaster_channels;
 static_assert(features == 16 || features == 24);
 constexpr int groups = features/4;
@@ -80,6 +82,51 @@ constexpr Layer reconstruct{"result", {"source", "redPlane", "greenPlane", "blue
                           texelFetch(bluePlane, p/2, 0)[index]);
         vec4 pixel = texture(source, uv);
         return vec4(pixel.rgb + delta * (32.0 / 255.0), pixel.a);
+    })glsl"};
+
+// A flat patch can still have a repeating 2x2 pattern from the first
+// decoder. Compare block means so those phases cannot signal an edge.
+constexpr Layer resolution_guide{"guide", {"source"}, R"glsl(
+    vec3 block(ivec2 index) {
+        ivec2 size = textureSize(source,0) / 2;
+        vec2 pos = vec2(clamp(index, ivec2(0), size-1)) + 0.5;
+        return texture(source, pos/vec2(size)).rgb;
+    }
+    vec4 hook() {
+        ivec2 p = ivec2(gl_FragCoord.xy) / 2;
+        vec4 pixel = source_texOff(ivec2(0));
+        vec3 mean = block(p);
+        vec3 dx = max(abs(block(p+ivec2(1,0))-mean), abs(block(p-ivec2(1,0))-mean));
+        vec3 dy = max(abs(block(p+ivec2(0,1))-mean), abs(block(p-ivec2(0,1))-mean));
+        float confidence = smoothstep(1.0, 9.0, luma(max(dx,dy))*255.0);
+        return vec4(mix(mean, pixel.rgb, confidence), pixel.a);
+    })glsl"};
+
+// The last network works on the completed 2x image, including the aligned
+// portrait. Its four input channels are independent of absolute brightness.
+constexpr Layer resolution_input{"features", {"source"}, R"glsl(
+    float Y(ivec2 d) { return luma(source_texOff(d).rgb); }
+    vec4 hook() {
+        vec4 adjacent = vec4(Y(ivec2(-1,0)), Y(ivec2(1,0)), Y(ivec2(0,-1)), Y(ivec2(0,1)));
+        return (Y(ivec2(0)) - adjacent) * (255.0/32.0);
+    })glsl"};
+
+// Nine luminance residuals in row order and a shared RGB chroma correction.
+// Bound the average correction as a group to keep broad tones anchored.
+constexpr Layer resolution_output{"result", {"source","phaseA","phaseB","phaseC"}, R"glsl(
+    vec4 hook() {
+        ivec2 p = ivec2(gl_FragCoord.xy);
+        vec4 a = texelFetch(phaseA, p/3, 0);
+        vec4 b = texelFetch(phaseB, p/3, 0);
+        float last = texelFetch(phaseC, p/3, 0).r;
+        int i = 3*(p.y%3) + p.x%3;
+        float value = i < 4 ? a[i] : i < 8 ? b[i-4] : last;
+        float mean = (dot(a+b, vec4(1.0)) + last)/9.0;
+        float y = value - mean + clamp(mean,-0.25,0.25);
+        vec3 chroma = texture(phaseC, uv).gba;
+        chroma = clamp(chroma-luma(chroma), -0.25, 0.25);
+        vec4 base = texture(source, uv);
+        return vec4(base.rgb + (clamp(y,-1.5,1.5) + chroma)*(32.0/255.0), base.a);
     })glsl"};
 
 // Blend only similar regions. Motion and newly uncovered edges decay
@@ -348,13 +395,15 @@ struct VideoFilter::Network {
         return id;
     }
 
-    enum class Model { ai, movie, face, artwork };
+    int output_scale = 2;
+    enum class Model { ai, movie, face, artwork, resolution };
 
     void initialize(Model model)
     {
         const bool remastered = model != Model::ai;
         const bool faces = model == Model::face;
         const bool still = model == Model::artwork;
+        const bool resolution = model == Model::resolution;
         RestoreContext restore;
         window.reset(SDL_CreateWindow("Video processing", 1, 1,
             SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN | SDL_WINDOW_NOT_FOCUSABLE));
@@ -398,9 +447,15 @@ struct VideoFilter::Network {
             }
         };
         if (remastered) {
-            previous = texture("previous");
-            add(temporal_input);
-            if (faces) add(face_geometry);
+            if (resolution) {
+                output_scale = 3;
+                add(resolution_guide);
+                add(resolution_input, {"guide"});
+            } else {
+                previous = texture("previous");
+                add(temporal_input);
+                if (faces) add(face_geometry);
+            }
             GLint capacity = 0;
             gl->GetIntegerv(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, &capacity);
             const auto convolve = [&](const Bank& inputs, const Bank& outputs, const float*& params,
@@ -436,11 +491,13 @@ struct VideoFilter::Network {
                     }
                 }
             };
-            const float* params = faces ? face_weights : still ? still_weights : remaster_weights;
+            const float* params = resolution ? resolution_weights :
+                                  faces ? face_weights : still ? still_weights : remaster_weights;
             Bank banks[] = {{"features"}, {"a0","a1","a2","a3","a4","a5"},
                             {"b0","b1","b2","b3","b4","b5"}, {"redPlane","greenPlane","bluePlane"}};
-            const int blocks = faces || still ? 6 : groups;
+            const int blocks = faces || still || resolution ? 6 : groups;
             if (faces) banks[0][1] = "geometryMap";
+            if (resolution) banks[3] = {"phaseA","phaseB","phaseC"};
             for (int j = blocks; j < int(banks[1].size()); ++j) banks[1][j] = banks[2][j] = nullptr;
             // Alternate two banks of scratch textures. Never sample the
             // render target of the pass currently being drawn.
@@ -451,56 +508,61 @@ struct VideoFilter::Network {
                 const int dilation = faces && (i == 3 || i == 4) ? 2 : 1;
                 convolve(inputs, outputs, params, i == last, dilation, faces && i == 0);
             }
-            add(reconstruct);
-            if (!still && (faces || stabilize_output)) {
-                feedback = texture("history");
-                add(stabilize);
-                settled = pipeline.back().target;
+            if (resolution) {
+                add(resolution_output, {"guide"});
+            } else {
+                add(reconstruct);
+                if (!still && (faces || stabilize_output)) {
+                    feedback = texture("history");
+                    add(stabilize);
+                    settled = pipeline.back().target;
+                }
+                // Refine only the displayed image. Keep the unsharpened history
+                // for temporal blending, and reuse the now idle scratch banks.
+                const char* base = settled ? "settled" : "result";
+                add(detail_input, {base});
+                luminance = pipeline.back().target;
+                const auto predict = [&](const float* weights, bool texture_detail, const char* plane) {
+                    const Bank a{"a0","a1","a2",texture_detail ? "a3" : nullptr};
+                    const Bank b{"b0","b1","b2",texture_detail ? "b3" : nullptr};
+                    convolve({"luminance", texture_detail ? "features" : nullptr}, a, weights, false);
+                    convolve(a, b, weights, false);
+                    convolve(b, a, weights, false);
+                    convolve(a, {plane}, weights, true);
+                };
+                predict(detail_weights, false, "redPlane");
+                if (faces) {
+                    add(portrait_seed);
+                    predict(portrait_detail_weights, true, "greenPlane");
+                }
+                add(observations);
+                const float* recovery = reconstruction_weights;
+                const Bank a{"a0","a1","a2","a3"}, b{"b0","b1","b2","b3"};
+                convolve({"features"}, a, recovery, false);
+                convolve(a, b, recovery, false);
+                convolve(b, a, recovery, false);
+                convolve(a, b, recovery, false);
+                convolve(b, {"bluePlane"}, recovery, true);
+                add(refine, {base, "redPlane", faces ? "geometryMap" : "bluePlane",
+                             "source", "bluePlane"});
+                refined = pipeline.back().target;
+                gl->Uniform1i(gl->GetUniformLocation(pipeline.back().program, "portrait"), faces);
+                // Reuse the transient 2x result. The temporal buffers have already
+                // been written and never contain the display correction.
+                add(photographic_finish);
+                const GLuint program = pipeline.back().program;
+                gl->Uniform4fv(gl->GetUniformLocation(program, "tone[0]"), 17, portrait_tone[0]);
+                pipeline.back().pose_location = gl->GetUniformLocation(program, "pose[0]");
+                aligned = faces;
             }
-            // Refine only the displayed image. Keep the unsharpened history
-            // for temporal blending, and reuse the now idle scratch banks.
-            const char* base = settled ? "settled" : "result";
-            add(detail_input, {base});
-            luminance = pipeline.back().target;
-            const auto predict = [&](const float* weights, bool texture_detail, const char* plane) {
-                const Bank a{"a0","a1","a2",texture_detail ? "a3" : nullptr};
-                const Bank b{"b0","b1","b2",texture_detail ? "b3" : nullptr};
-                convolve({"luminance", texture_detail ? "features" : nullptr}, a, weights, false);
-                convolve(a, b, weights, false);
-                convolve(b, a, weights, false);
-                convolve(a, {plane}, weights, true);
-            };
-            predict(detail_weights, false, "redPlane");
-            if (faces) {
-                add(portrait_seed);
-                predict(portrait_detail_weights, true, "greenPlane");
-            }
-            add(observations);
-            const float* recovery = reconstruction_weights;
-            const Bank a{"a0","a1","a2","a3"}, b{"b0","b1","b2","b3"};
-            convolve({"features"}, a, recovery, false);
-            convolve(a, b, recovery, false);
-            convolve(b, a, recovery, false);
-            convolve(a, b, recovery, false);
-            convolve(b, {"bluePlane"}, recovery, true);
-            add(refine, {base, "redPlane", faces ? "geometryMap" : "bluePlane",
-                         "source", "bluePlane"});
-            refined = pipeline.back().target;
-            gl->Uniform1i(gl->GetUniformLocation(pipeline.back().program, "portrait"), faces);
-            // Reuse the transient 2x result. The temporal buffers have already
-            // been written and never contain the display correction.
-            add(photographic_finish);
-            const GLuint program = pipeline.back().program;
-            gl->Uniform4fv(gl->GetUniformLocation(program, "tone[0]"), 17, portrait_tone[0]);
-            pipeline.back().pose_location = gl->GetUniformLocation(program, "pose[0]");
-            aligned = faces;
         } else {
             for (const auto& layer : layers) add(layer);
         }
         result = textures.at("result");
         gl->DeleteShader(vertex);
         if (gl->GetError() != GL_NO_ERROR) throw std::runtime_error("Could not initialize the upscaler");
-        SDL_Log("%s on %s", faces ? "Face detail" : still ? "Still restoration" :
+        SDL_Log("%s on %s", resolution ? "3x detail reconstruction" :
+                faces ? "Face detail" : still ? "Still restoration" :
                 remastered ? "Neural Restoration" : "Smart Upscale (FSRCNNX 2x)",
                 reinterpret_cast<const char*>(gl->GetString(GL_RENDERER)));
     }
@@ -509,7 +571,7 @@ struct VideoFilter::Network {
     {
         for (const auto& [name, id] : textures) {
             const bool high = id == result || id == feedback || id == settled || id == refined;
-            const int scale = high ? 2 : 1;
+            const int scale = high ? output_scale : 1;
             const auto format = id == source || id == previous || high ? GL_RGBA8 : GL_RGBA16F;
             gl->BindTexture(GL_TEXTURE_2D, id);
             gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -724,7 +786,32 @@ void VideoFilter::select(VideoMode mode)
     }
 }
 
-bool VideoFilter::restore_still(const VideoFrame& input, VideoFrame& output, bool& portrait)
+// A stateless decoder shared by movies and stills. The original networks
+// and their history remain at 2x. Larger external files keep that result
+// so the output stays within the artwork cache and texture size limits.
+void VideoFilter::resolve(VideoFrame& image)
+{
+    if (resolution_unavailable_ || image.width > 1280 || image.height > 960) return;
+    try {
+        if (!resolution_) {
+            resolution_ = std::make_unique<Network>();
+            resolution_->initialize(Network::Model::resolution);
+        }
+        resolved_.width = 3*image.width;
+        resolved_.height = 3*image.height;
+        resolved_.seconds = image.seconds;
+        resolved_.rgba.resize(9*image.rgba.size());
+        resolution_->process(image, resolved_);
+        std::swap(image, resolved_);
+    } catch (const std::runtime_error& error) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Keeping 2x restoration: %s", error.what());
+        resolution_.reset();
+        resolution_unavailable_ = true;
+    }
+}
+
+bool VideoFilter::restore_still(const VideoFrame& input, VideoFrame& output, bool& portrait,
+                                bool full_resolution)
 {
     portrait = false;
     if (mode_ != VideoMode::remastered || still_unavailable_ ||
@@ -750,6 +837,7 @@ bool VideoFilter::restore_still(const VideoFrame& input, VideoFrame& output, boo
             still_->enhance_face(cleaned, output, face, true);
             portrait = still_->face_applied;
         }
+        if (full_resolution) resolve(output);
         return true;
     } catch (const std::runtime_error& error) {
         SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Using local interpolation for artwork: %s", error.what());
@@ -768,6 +856,7 @@ void VideoFilter::upscale(const VideoFrame& input)
     const Face* face = pose ? &*pose : nullptr;
     movie->process(cleaned, output_, face);
     if (face_detail) movie->enhance_face(cleaned, output_, face, mode_ == VideoMode::remastered);
+    if (mode_ == VideoMode::remastered) resolve(output_);
 }
 
 } // namespace cue

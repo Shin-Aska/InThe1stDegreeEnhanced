@@ -84,7 +84,7 @@ struct StoryDriver {
             player.action(Action::original);
             require(player.texture_->w == player.original_frame_.width, "Original size lost");
             player.action(smart ? Action::ai : Action::remastered);
-            require(player.shown_time_ == last && player.texture_->w == 2*player.original_frame_.width &&
+            require(player.shown_time_ == last && player.texture_->w == (smart ? 2 : 6)*player.original_frame_.width &&
                     !player.playing_, "Mode switch moved the paused movie");
             const bool face = player.video_filter_.face_applied();
             player.action(smart ? Action::remastered : Action::ai);

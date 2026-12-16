@@ -25,16 +25,17 @@ cue::VideoFrame pattern(int w, int h)
     return frame;
 }
 
-void check(const cue::VideoFrame& source, const cue::VideoFrame& result)
+void check(const cue::VideoFrame& source, const cue::VideoFrame& result, int scale = 2)
 {
-    require(result.width == source.width * 2 && result.height == source.height * 2 &&
-        result.rgba.size() == source.rgba.size() * 4 && result.seconds == source.seconds, "Incorrect 2x frame");
+    require(result.width == source.width * scale && result.height == source.height * scale &&
+        result.rgba.size() == source.rgba.size() * scale * scale &&
+        result.seconds == source.seconds, "Incorrect frame scale or timestamp");
     require(result.rgba[0] < 90 && result.rgba[result.rgba.size()-4] > 140, "Wrong levels or orientation");
     for (std::size_t i = 3; i < result.rgba.size(); i += 4)
         require(result.rgba[i] == 255, "Output is not opaque");
 }
 
-// A moving diagonal tests all four subpixel phases. At disc resolution
+// A moving diagonal tests all subpixel phases. At disc resolution
 // the light and dark sides should remain in the same place after restoration.
 void check_reconstruction(cue::VideoFilter& filter)
 {
@@ -42,16 +43,18 @@ void check_reconstruction(cue::VideoFilter& filter)
     auto frame = pattern(47, 33);
     const auto check_edge = [&](const cue::VideoFrame& result) {
         require(filter.mode() == cue::VideoMode::remastered, "Reconstruction fell back");
-        check(frame, result);
+        constexpr int scale = 6;
+        check(frame, result, scale);
         int total = 0;
         for (int y = 0; y < frame.height; ++y) {
             for (int x = 0; x < frame.width; ++x) {
                 const int i = 4*(y*frame.width+x);
-                const int j = 8*(y*result.width+x);
-                const int row = 4*result.width;
+                const int j = 4*scale*(y*result.width+x);
                 int mean = 0;
-                for (const int d : {0, 4, row, row+4}) mean += result.rgba[j+d+1];
-                mean = (mean+2)/4;
+                for (int v = 0; v < scale; ++v)
+                    for (int u = 0; u < scale; ++u)
+                        mean += result.rgba[j+4*(v*result.width+u)+1];
+                mean = (mean+scale*scale/2)/(scale*scale);
                 const int original = frame.rgba[i+1];
                 require((mean < 128) == (original < 128), "Reconstruction moved an edge");
                 total += mean > original ? mean-original : original-mean;
@@ -146,7 +149,7 @@ int main(int argc, char** argv) try
             const auto fresh = filter.apply(input);
             require(filter.mode() == cue::VideoMode::remastered && !filter.remastered_unavailable(),
                     "Neural Restoration GPU initialization failed");
-            check(input, fresh);
+            check(input, fresh, 6);
             require(!filter.face_unavailable(), "Neural Restoration lost its face model");
             require(!filter.face_applied(), "Unindexed image received face detail");
             // Exercise both history buffers. Display-only detail must never
@@ -159,9 +162,11 @@ int main(int argc, char** argv) try
             auto translucent = pixel;
             translucent.rgba[3] = 105;
             const auto& small = filter.apply(translucent);
-            require(small.width == 2 && small.height == 2, "Wrong refinement size at a single pixel");
-            for (int i = 3; i < 16; i += 4)
+            require(small.width == 6 && small.height == 6, "Wrong refinement size at a single pixel");
+            for (std::size_t i = 3; i < small.rgba.size(); i += 4) {
                 require(small.rgba[i] == 105, "Detail processing changed alpha");
+                require(small.rgba[i-2] == small.rgba[1], "Constant input acquired a subpixel pattern");
+            }
             filter.select(cue::VideoMode::ai);
             require(!filter.face_unavailable() && !filter.face_applied(), "Stale Smart Upscale portrait state");
             filter.select(cue::VideoMode::remastered);
@@ -180,7 +185,20 @@ int main(int argc, char** argv) try
             const auto pixels = held.rgba;
             const auto photo = pattern(39,27);
             require(filter.restore_still(photo,still,face) && !face, "Missing still network");
-            check(photo,still);
+            check(photo,still,6);
+            cue::VideoFrame title;
+            require(filter.restore_still(photo,title,face,false), "Missing title reconstruction");
+            check(photo,title);
+            // For a plain linear stretch each middle sample would match the 2x image.
+            int different = 0;
+            for (int y = 0; y < title.height; ++y) {
+                for (int x = 0; x < title.width; ++x) {
+                    const int i = 4*(y*title.width+x)+1;
+                    const int j = 4*((3*y+1)*still.width+3*x+1)+1;
+                    if (still.rgba[j] != title.rgba[i]) ++different;
+                }
+            }
+            require(different > title.width, "Missing learned subpixel correction");
             require(held.rgba==pixels && filter.apply(input).rgba==consecutive.rgba,
                     "Still restoration changed a held movie frame or its history");
             const auto art = still.rgba;

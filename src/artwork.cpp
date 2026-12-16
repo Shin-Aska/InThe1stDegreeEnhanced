@@ -128,7 +128,8 @@ SDL_Texture* ArtRenderer::texture(const Artwork& art)
 
         VideoFrame result;
         bool portrait = false;
-        if (photo && filter_.restore_still(input, result, portrait)) {
+        // Keep titles on the 2x grid shared with the protected lettering.
+        if (photo && filter_.restore_still(input, result, portrait, art.kind_==ArtKind::scene)) {
             // The English title's bottom 13 rows contain the small copyright
             // line. Reconstruct those exact samples like a printed document.
             if (art.kind_==ArtKind::title && w==456 && h==196) {
@@ -171,7 +172,8 @@ bool ArtRenderer::draw(const Artwork& art, const SDL_FRect* source, const SDL_FR
 {
     auto* image = texture(art);
     if (!source || image == art.get()) return SDL_RenderTexture(renderer_, image, source, &dest);
-    const SDL_FRect scaled{2*source->x,2*source->y,2*source->w,2*source->h};
+    const float scale = float(image->w) / art->w;
+    const SDL_FRect scaled{scale*source->x,scale*source->y,scale*source->w,scale*source->h};
     return SDL_RenderTexture(renderer_, image, &scaled, &dest);
 }
 

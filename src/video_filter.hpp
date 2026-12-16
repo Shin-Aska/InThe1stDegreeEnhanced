@@ -24,7 +24,8 @@ public:
     bool face_unavailable() const;
 
     // Still restoration must not advance movie history or overwrite a prepared frame.
-    bool restore_still(const VideoFrame& source, VideoFrame& result, bool& portrait);
+    bool restore_still(const VideoFrame& source, VideoFrame& result, bool& portrait,
+                       bool full_resolution = true);
 
     // The caller owns the original frame. Enhanced pixels live until the next call.
     const VideoFrame& apply(const VideoFrame& frame);
@@ -36,6 +37,7 @@ private:
     struct Network;
     const VideoFrame& denoised(const VideoFrame& source);
     void upscale(const VideoFrame& input);
+    void resolve(VideoFrame& image);
     void fallback(const char* reason);
 
     VideoMode mode_ = VideoMode::original;
@@ -44,6 +46,9 @@ private:
     std::unique_ptr<Network> network_;
     std::unique_ptr<Network> remaster_, still_;
     bool still_unavailable_ = false;
+    std::unique_ptr<Network> resolution_;
+    bool resolution_unavailable_ = false;
+    VideoFrame resolved_;
     VideoFrame smoothed_, output_;
     std::vector<float> horizontal_;
 };
