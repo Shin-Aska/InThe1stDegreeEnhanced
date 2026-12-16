@@ -136,9 +136,13 @@ struct StoryDriver {
                        "First launch should request Smart Upscale and fall back on the dummy driver");
             ui.require(!fs::exists(file), "Fallback changed the preference on disk");
             ui.require(std::size(view_items) == 8 && view_items[6].action == Action::ai &&
-                       view_items[7].action == Action::remastered, "Unexpected View menu entries");
+                       view_items[7].action == Action::remastered && std::string_view(view_items[7].title) == "Neural Restoration",
+                       "Unexpected View menu entries");
             ui.key(SDLK_V, SDL_KMOD_ALT);
             ui.key(SDLK_END);
+            ui.require(first.menu_ == 2 && first.dropdown(first.menu_).w >=
+                       24 + first.bar_width(view_items[7].title) + 8 + first.bar_width("Active") + 13,
+                       "Neural Restoration overlaps the active indicator");
             ui.require(first.menu_row_ == 7 && first.menu_item(310, menu_height + menu_padding +
                        8.5f * menu_row_height) == -1, "Removed controls still respond to input");
             ui.key(SDLK_UP);
@@ -149,14 +153,14 @@ struct StoryDriver {
             ui.key(SDLK_RETURN);
             ui.require(cue::ViewSettings::load(file).video == remastered &&
                        first.video_filter_.remastered_unavailable() && first.video_filter_.mode() == soft,
-                       "Remastered did not retain its preference after fallback");
+                       "Neural Restoration did not retain its preference after fallback");
         }
         std::ofstream(file, std::ios::app) << "denoise=off\nface_detail=off\n";
         {
             Player first({}, file);
             StoryDriver ui{first, directory, false};
             ui.require(first.video_filter_.remastered_unavailable() && !first.video_filter_.ai_unavailable() &&
-                       first.settings_.video == remastered, "AI Remaster did not retry on restart");
+                       first.settings_.video == remastered, "Neural Restoration did not retry on restart");
             first.action(Action::soft);
             ui.key(SDLK_F11);
             std::ifstream input(file);
@@ -352,18 +356,18 @@ struct StoryDriver {
         };
         const auto compare_layout = [&] {
             const auto& current = player.story_->buttons;
-            require(buttons.size()==current.size() && shown==player.shown_time_, "Remaster moved the scene");
+            require(buttons.size()==current.size() && shown==player.shown_time_, "Neural Restoration moved the scene");
             for (std::size_t i=0; i<buttons.size(); ++i) {
                 const auto& a = buttons[i];
                 const auto& b = current[i];
                 require(a.action==b.action && a.value==b.value && a.area.x==b.area.x && a.area.y==b.area.y &&
-                        a.area.w==b.area.w && a.area.h==b.area.h, "Remaster moved a hit area");
+                        a.area.w==b.area.w && a.area.h==b.area.h, "Neural Restoration moved a hit area");
             }
         };
         save("-original");
         const auto start = SDL_GetTicksNS();
         player.video_filter_.select(remastered);
-        require(player.video_filter_.mode()==remastered, "No remaster backend for artwork audit");
+        require(player.video_filter_.mode()==remastered, "Neural Restoration unavailable for artwork audit");
         // Save the exact held texture. The story tests use its identity to
         // check that interrupting an audio preview preserves the picture.
         auto held_texture = std::move(player.texture_);
@@ -378,7 +382,7 @@ struct StoryDriver {
         compare_layout();
         save("-remastered");
         if (name == "menu-view") {
-            require(!player.video_filter_.face_unavailable(), "Missing AI Remaster face model");
+            require(!player.video_filter_.face_unavailable(), "Missing Neural Restoration face model");
             player.video_filter_.select(ai);
             require(player.video_filter_.mode() == ai && !player.video_filter_.face_unavailable(),
                     "Missing Smart Upscale face model");

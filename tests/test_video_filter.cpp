@@ -145,9 +145,9 @@ int main(int argc, char** argv) try
         if (gpu) {
             const auto fresh = filter.apply(input);
             require(filter.mode() == cue::VideoMode::remastered && !filter.remastered_unavailable(),
-                    "Remastered GPU initialization failed");
+                    "Neural Restoration GPU initialization failed");
             check(input, fresh);
-            require(!filter.face_unavailable(), "AI Remaster lost its face model");
+            require(!filter.face_unavailable(), "Neural Restoration lost its face model");
             require(!filter.face_applied(), "Unindexed image received face detail");
             // Exercise both history buffers. Display-only detail must never
             // accumulate when the decoded picture is stationary.
@@ -166,8 +166,8 @@ int main(int argc, char** argv) try
             require(!filter.face_unavailable() && !filter.face_applied(), "Stale Smart Upscale portrait state");
             filter.select(cue::VideoMode::remastered);
             require(filter.apply(input).rgba == fresh.rgba,
-                    "Returning to AI Remaster changed the preset");
-            require(fresh.rgba != soft.rgba, "Remastered silently used the software filter");
+                    "Returning to Neural Restoration changed the preset");
+            require(fresh.rgba != soft.rgba, "Neural Restoration silently used the software filter");
             auto previous = input;
             previous.seconds -= 1.0/15;
             for (std::size_t i = 0; i < previous.rgba.size(); i += 4)
@@ -206,7 +206,7 @@ int main(int argc, char** argv) try
             check_reconstruction(filter);
         } else {
             require(filter.remastered_unavailable() && filter.mode() == cue::VideoMode::soft &&
-                filter.apply(input).rgba == soft.rgba, "Missing Remastered software fallback");
+                filter.apply(input).rgba == soft.rgba, "Missing Neural Restoration software fallback");
         }
         filter.select(cue::VideoMode::original);
         require(filter.apply(input).rgba == pattern(31, 19).rgba, "Filter modified source");

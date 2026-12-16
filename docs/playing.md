@@ -19,22 +19,22 @@ After 90 seconds the title starts the introduction automatically. Skip it to ret
 
 ## Picture settings
 
-The first launch uses **Smart Upscale**. Use **View → AI Remaster** to enhance the game as a whole. You can switch back to **Original** on a still screen or press Space during a movie to compare a paused frame. Original, Soft and Smart Upscale use the original artwork and controls.
+The first launch uses **Smart Upscale**. Use **View → Neural Restoration** to enhance the game as a whole. You can switch back to **Original** on a still screen or press Space during a movie to compare a paused frame. Original, Soft and Smart Upscale use the original artwork and controls.
 
 * **Original** uses the game's usual linear scaling.
 * **Soft** smooths small color variations and doubles the picture with a cubic filter.
 * **Smart Upscale** runs the bundled FSRCNNX neural network locally. It doubles the width and height of each new video frame. If OpenGL 3.3 or floating-point render targets are unavailable, the player uses Soft temporarily and retries Smart Upscale on the next launch.
-* **AI Remaster** restores each movie frame at twice the original width and height, including the scenery. It also restores disc photographs, title artwork, courtroom layers and the room around the office TV. It uses the supplied discs and models inside the player. The first selection and the first photo can pause briefly while the graphics driver prepares the shaders.
-* **Documents and controls** keep the original lettering, scroll positions and button areas. The game enlarges reports, photographs entered as evidence and diagrams using a reversible method. It smooths the existing disc fonts and icons without rewriting text. These protections are automatic in AI Remaster.
-* **If the graphics driver cannot run AI Remaster**, the player temporarily selects Soft. A failure limited to still restoration leaves movies enabled and uses local interpolation for scenery. No restoration assets are downloaded or saved to disk.
+* **Neural Restoration** restores each movie frame at twice the original width and height, including the scenery. It also restores disc photographs, title artwork, courtroom layers and the room around the office TV. It uses the supplied discs and models inside the player. The first selection and the first photo can pause briefly while the graphics driver prepares the shaders.
+* **Documents and controls** keep the original lettering, scroll positions and button areas. The game enlarges reports, photographs entered as evidence and diagrams using a reversible method. It smooths the existing disc fonts and icons without rewriting text. These protections are automatic in Neural Restoration.
+* **If the graphics driver cannot run Neural Restoration**, the player temporarily selects Soft. A failure limited to still restoration leaves movies enabled and uses local interpolation for scenery. No restoration assets are downloaded or saved to disk.
 
-Smart Upscale and AI Remaster automatically reduce video noise and refine a prominent face on recognized frames. AI Remaster also applies these enhancements to photographs and selected portraits. Unmatched frames and systems without the face shader keep the full-frame result. Choose Original to double-check an expression or a clue.
+Smart Upscale and Neural Restoration automatically reduce video noise and refine a prominent face on recognized frames. Neural Restoration also applies these enhancements to photographs and selected portraits. Unmatched frames and systems without the face shader keep the full-frame result. Choose Original to double-check an expression or a clue.
 
 The player saves your visual mode and fullscreen choice in `view.ini` in SDL's per-user `InThe1stDegreeRebuilt/Native` folder. These preferences apply across cases. To restore the defaults, close the game and rename `view.ini`.
 
-For one session use `--video ai` for **Smart Upscale** or `--video remastered` for **AI Remaster**. The other modes use `--video original` and `--video soft`.
+For one session use `--video ai` for **Smart Upscale** or `--video remastered` for **Neural Restoration**. The other modes use `--video original` and `--video soft`.
 
-See [AI Remaster](ai-remastered.md) for details on the model, example hardware measurements and limitations.
+See [Neural Restoration](ai-remastered.md) for details on the model, example hardware measurements and limitations.
 
 ## Investigate and try the case
 

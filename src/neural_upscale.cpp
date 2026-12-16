@@ -501,7 +501,7 @@ struct VideoFilter::Network {
         gl->DeleteShader(vertex);
         if (gl->GetError() != GL_NO_ERROR) throw std::runtime_error("Could not initialize the upscaler");
         SDL_Log("%s on %s", faces ? "Face detail" : still ? "Still restoration" :
-                remastered ? "AI Remaster" : "Smart Upscale (FSRCNNX 2x)",
+                remastered ? "Neural Restoration" : "Smart Upscale (FSRCNNX 2x)",
                 reinterpret_cast<const char*>(gl->GetString(GL_RENDERER)));
     }
 

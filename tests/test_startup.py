@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert b"--with-disc" in help_result.stdout and b"disc.iso" in help_result.stdout
     assert b"--video" in help_result.stdout
     assert b"--no-denoise" not in help_result.stdout and b"--no-face-detail" not in help_result.stdout
-    assert b"ai = Smart Upscale" in help_result.stdout and b"remastered = AI Remaster" in help_result.stdout
+    assert b"ai = Smart Upscale" in help_result.stdout and b"remastered = Neural Restoration" in help_result.stdout
     invalid = launch("--video", "unknown")
     assert invalid.returncode == 1 and b"original, soft, ai or remastered" in invalid.stderr, invalid
     # Opening the image happens after SDL creates its hidden window and software renderer.

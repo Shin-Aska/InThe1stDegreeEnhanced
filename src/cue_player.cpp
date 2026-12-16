@@ -269,7 +269,7 @@ void usage(std::ostream& out)
            "  --case-file <save>             Use this path for Save and Resume Case\n"
            "  --soundfont <bank.sf2>         Override the bundled General MIDI bank\n"
            "  --video <original|soft|ai|remastered>  Visual mode for this session\n"
-           "                                 ai = Smart Upscale, remastered = AI Remaster\n"
+           "                                 ai = Smart Upscale, remastered = Neural Restoration\n"
            "  --asset <disc-number> <id>     Preview an ASET sequence\n"
            "  --scene <archive.mhk> <tBMP> <tPAL> <x> <y> <width> <height>\n"
            "  --raw                         Show the movie without its tape scene\n"
@@ -538,13 +538,13 @@ constexpr Item playback_items[]{{"Play / Pause", "Space", Action::play_pause}, {
 constexpr Item view_items[]{{"Office", "F2", Action::office}, {"Interviews", "F3", Action::interviews},
     {"Courtroom", "F4", Action::courtroom}, {"Fullscreen", "F11", Action::fullscreen},
     {"Original", "", Action::original}, {"Soft", "", Action::soft}, {"Smart Upscale", "", Action::ai},
-    {"AI Remaster", "", Action::remastered}};
+    {"Neural Restoration", "", Action::remastered}};
 
-struct Menu { const char* title; SDL_FRect tab; std::span<const Item> items; };
+struct Menu { const char* title; SDL_FRect tab; std::span<const Item> items; float dropdown_width = 228; };
 constexpr std::array menus{
     Menu{"File", {8, 0, 86, menu_height}, file_items},
     Menu{"Playback", {101, 0, 163, menu_height}, playback_items},
-    Menu{"View", {271, 0, 96, menu_height}, view_items},
+    Menu{"View", {271, 0, 96, menu_height}, view_items, 252},
 };
 // Colors sampled from the two states of the office shelf artwork.
 constexpr SDL_Color bar_black{0,0,0,255}, bar_blue{12,115,180,255}, bar_red{255,51,0,255};
@@ -3062,7 +3062,7 @@ private:
 
     SDL_FRect dropdown(int index) const
     {
-        return {menus[index].tab.x, menu_height, 228,
+        return {menus[index].tab.x, menu_height, menus[index].dropdown_width,
                 menu_row_height * static_cast<float>(menus[index].items.size()) + 2*menu_padding};
     }
 

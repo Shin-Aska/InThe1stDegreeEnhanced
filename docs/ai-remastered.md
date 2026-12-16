@@ -1,8 +1,8 @@
-# AI Remaster
+# Neural Restoration
 
-Choose **View → AI Remaster** during playback or while paused. For a single session use `--video remastered`. Both AI Remaster and Smart Upscale automatically reduce noise and refine recognized movie faces. They share one portrait model and reset its history when switching modes. Smart Upscale remains the first-run default. The same selection controls movies, still photographs, game screens, documents and the disc interface. The original audio, game logic, case history and disc files are unchanged.
+Choose **View → Neural Restoration** during playback or while paused. For a single session use `--video remastered`. Both Neural Restoration and Smart Upscale automatically reduce noise and refine recognized movie faces. They share one portrait model and reset its history when switching modes. Smart Upscale remains the first-run default. The same selection controls movies, still photographs, game screens, documents and the disc interface. The original audio, game logic, case history and disc files are unchanged.
 
-Noise reduction uses the four nearest neighbors and gives less weight to neighbors across an edge. AI Remaster uses a narrower color range than Smart Upscale because the restoration models also suppress noise. The player matches face signatures against the untouched disc image, then feeds the cleaned image to both the scene and portrait models. Documents, interface glyphs and transparency masks retain their dedicated processing.
+Noise reduction uses the four nearest neighbors and gives less weight to neighbors across an edge. Neural Restoration uses a narrower color range than Smart Upscale because the restoration models also suppress noise. The player matches face signatures against the untouched disc image, then feeds the cleaned image to both the scene and portrait models. Documents, interface glyphs and transparency masks retain their dedicated processing.
 
 Older `face_detail` and `denoise` preferences are ignored and disappear on the next settings save. Existing shortcuts that include `--no-face-detail` or `--no-denoise` still launch. Both options are ignored.
 
@@ -27,7 +27,7 @@ Still processing has independent graphics state. Restoring a picture cannot adva
 
 ## Portrait color and fine texture
 
-AI Remaster uses the original disc pixels to locate a face once, then uses that position for both the scene and portrait passes. The [portrait texture model](../src/portrait_detail_weights.inc) learned from small patches of the two Ruby studies for another 2,250 steps. The training emphasized fine texture and penalized changes to broad shadows. The [finishing pass](../src/photographic_finish.inc) softens small steps in skin tones and brings out existing contours in hair and scenery. It adds less texture near strong edges and on small faces. These changes affect the displayed frame only.
+Neural Restoration uses the original disc pixels to locate a face once, then uses that position for both the scene and portrait passes. The [portrait texture model](../src/portrait_detail_weights.inc) learned from small patches of the two Ruby studies for another 2,250 steps. The training emphasized fine texture and penalized changes to broad shadows. The [finishing pass](../src/photographic_finish.inc) softens small steps in skin tones and brings out existing contours in hair and scenery. It adds less texture near strong edges and on small faces. These changes affect the displayed frame only.
 
 A [17-point color curve](../src/portrait_tone.inc) comes from the distributions of red, green and blue values in the two portraits. Ruby close-ups receive the strongest correction. Other recognized actors receive a lighter one. The game uses the expressions from the discs and stores no reference portraits. Hair strands and skin texture remain uncertain. The picture can look slightly brighter than the original.
 
@@ -37,7 +37,7 @@ On Intel Iris Xe, the player presented all 528 frames of four complete movies ac
 
 ## Reconstruction from the disc image
 
-AI Remaster now reconstructs fine structure automatically for movies, scenery and portraits. The [reconstruction model](../src/reconstruction_weights.inc) uses horizontal, vertical and diagonal brightness differences in the current noise-reduced image to predict how the four pixels of a 2 × 2 block should differ. It runs alongside the contour and portrait models described below.
+Neural Restoration now reconstructs fine structure automatically for movies, scenery and portraits. The [reconstruction model](../src/reconstruction_weights.inc) uses horizontal, vertical and diagonal brightness differences in the current noise-reduced image to predict how the four pixels of a 2 × 2 block should differ. It runs alongside the contour and portrait models described below.
 
 The player compares the average brightness of each restored block with its input sample. It allows larger corrections only in the direction of that difference, limits changes in flat areas, and gives the new estimate less weight near the eyes and mouth. The reconstruction preserves the existing alpha and uses a common adjustment for all three color channels. The ordinary movie model still stabilizes similar frames. The new detail estimate uses the current frame alone and stays out of the temporal history.
 
@@ -51,7 +51,7 @@ The Windows player presented all 528 frames of four complete movies across both 
 
 ## Fine detail before the reconstruction pass
 
-After restoring the scene, AI Remaster runs a [3,496-parameter model](../src/detail_weights.inc) on luminance to bring out contours in movies and stills. It limits the change using nearby brightness values. The game saves the image **before** this pass for the next frame, so repeated frames cannot accumulate sharpening.
+After restoring the scene, Neural Restoration runs a [3,496-parameter model](../src/detail_weights.inc) on luminance to bring out contours in movies and stills. It limits the change using nearby brightness values. The game saves the image **before** this pass for the next frame, so repeated frames cannot accumulate sharpening.
 
 For matched portraits the player emphasizes the eyes and mouth. A [6,388-parameter model](../src/portrait_detail_weights.inc) estimates subtle texture from a fixed pattern aligned with the face. The player uses cubic interpolation to map the result back into the scene. Smart Upscale keeps its previous portrait processing. Both modes still apply noise reduction and automatic face detail.
 
@@ -63,19 +63,19 @@ On Windows with Intel Iris Xe graphics, four complete movies across the two disc
 
 ## Earlier automatic enhancement checks
 
-On Windows with Iris Xe graphics, each mode played the same four complete movies from both discs. The player presented all 528 frames in each run and applied face refinement at the same 419 timestamps. Smart Upscale averaged 14.997 fps with 19.57 ms of work per frame at the 95th percentile. AI Remaster averaged 14.986 fps with 26.78 ms at the 95th percentile. The benchmark used a hidden Direct3D 11 window and SDL dummy audio. It excludes setup and movie transitions.
+On Windows with Iris Xe graphics, each mode played the same four complete movies from both discs. The player presented all 528 frames in each run and applied face refinement at the same 419 timestamps. Smart Upscale averaged 14.997 fps with 19.57 ms of work per frame at the 95th percentile. Neural Restoration averaged 14.986 fps with 26.78 ms at the 95th percentile. The benchmark used a hidden Direct3D 11 window and SDL dummy audio. It excludes setup and movie transitions.
 
-The View menu ends with Smart Upscale and AI Remaster. The menu and settings tests cover keyboard navigation, hit areas below the last row and loading preferences saved with both features off. Snapshots from both discs matched with and without the two retired command-line switches. The four-movie sample covers selected scenes. It cannot establish timing for every movie or GPU.
+The View menu ends with Smart Upscale and Neural Restoration. The menu and settings tests cover keyboard navigation, hit areas below the last row and loading preferences saved with both features off. Snapshots from both discs matched with and without the two retired command-line switches. The four-movie sample covers selected scenes. It cannot establish timing for every movie or GPU.
 
-## Earlier AI Remaster preset checks
+## Earlier Neural Restoration preset checks
 
-On Intel Iris Xe, the Windows player presented all 528 frames of four movies across both discs at 14.985 fps with the fixed preset. The 95th percentile of frame work was 24.42 ms. These timings use the same hidden-window and dummy-audio procedure described below. The two legacy switches together produced the same AI Remaster snapshots as a normal launch.
+On Intel Iris Xe, the Windows player presented all 528 frames of four movies across both discs at 14.985 fps with the fixed preset. The 95th percentile of frame work was 24.42 ms. These timings use the same hidden-window and dummy-audio procedure described below. The two legacy switches together produced the same Neural Restoration snapshots as a normal launch.
 
 The face pass matched the same 560 of 832 comparison frames as before. In 468 tracked close-ups, mean absolute eye and mouth RGB error against the offline reference went from 3.906 to 3.914 on a 0–255 scale. Across all 832 frames, full-image error went from 3.181 to 3.198. Noise reduction can smooth fine textures. The earlier training and performance results below describe the preceding builds.
 
 ## Whole-game validation before the fixed preset
 
-The Windows release on an Intel Core i7-1185G7 with Iris Xe graphics passed all 21 automated tests and the GPU smoke test. A separate game run compared Original and AI Remaster at 70 stops across both English discs. The player kept the same picture timestamp, button actions and coordinates in 395 button checks. All 11 evidence images could be reconstructed exactly from their enlarged buffers. Sampled Original, Soft and Smart Upscale movie frames were identical to the previous release.
+The Windows release on an Intel Core i7-1185G7 with Iris Xe graphics passed all 21 automated tests and the GPU smoke test. A separate game run compared Original and Neural Restoration at 70 stops across both English discs. The player kept the same picture timestamp, button actions and coordinates in 395 button checks. All 11 evidence images could be reconstructed exactly from their enlarged buffers. Sampled Original, Soft and Smart Upscale movie frames were identical to the previous release.
 
 The largest observed artwork cache held 44.1 MiB. No artwork fell back. Switching modes and drawing took 61 ms at the median. The slowest switch took 1.35 seconds on first use at the title. Repeated draws reused the prepared artwork. These numbers measure CPU submission and preparation. They exclude display latency.
 
@@ -98,11 +98,11 @@ Between presentations, the player can use one idle tick to restore the next queu
 
 ## Face detail on the English discs
 
-AI Remaster restores the entire video frame, including scenery, lighting, clothes and hair. The [face pass](../src/face_detail.inc) then refines one prominent face. The surrounding pixels keep the full-frame result. Artwork outside a movie window, such as the room around the office TV, goes through the independent still-image path.
+Neural Restoration restores the entire video frame, including scenery, lighting, clothes and hair. The [face pass](../src/face_detail.inc) then refines one prominent face. The surrounding pixels keep the full-frame result. Artwork outside a movie window, such as the room around the office TV, goes through the independent still-image path.
 
 The two discs contain 414 movies. Scanning 140,550 decoded frames produced 72,723 frames with a usable track in 267 movies. Those counts describe the offline scan. The actual player looks up a signature of each decoded frame in a [table](../src/face_tracks.inc) containing 72,619 distinct keys, face geometry, confidence and a movie group. A few frames repeat. There are no pre-rendered face images in the executable. Different encodes or decoder output can miss the lookup.
 
-The [35,796-parameter model](../src/face_weights.inc) uses a 128 × 128 crop aligned to the eyes, a change signal from the preceding crop, normalized coordinates and approximate eye and mouth locations. Seven hidden layers predict a 256 × 256 result. Smart Upscale compensates for some lost contrast on large faces. AI Remaster uses the portrait finishing pass described above. Both blend the correction into the full-frame image. Very small faces, strong profiles and short detections can be skipped. If the extra shader fails, the full-frame filter continues.
+The [35,796-parameter model](../src/face_weights.inc) uses a 128 × 128 crop aligned to the eyes, a change signal from the preceding crop, normalized coordinates and approximate eye and mouth locations. Seven hidden layers predict a 256 × 256 result. Smart Upscale compensates for some lost contrast on large faces. Neural Restoration uses the portrait finishing pass described above. Both blend the correction into the full-frame image. Very small faces, strong profiles and short detections can be skipped. If the extra shader fails, the full-frame filter continues.
 
 Training used 1,039 close-up examples and 704 additional examples across 233 movies, with 1,728 distinct input signatures. These include other scenes with familiar characters. Six entire movies were held out. The offline reference estimates detail, so a closer match cannot establish the original appearance of an obscured feature.
 
@@ -126,7 +126,7 @@ The first version used 335 matched original and offline frames from Ruby, Simon,
 
 The offline reference uses motion compensation and whole-frame restoration. Selected close-ups also use face restoration. It is a visual target. Without original high-resolution camera footage, the accuracy of inferred fine details cannot be established.
 
-| Test footage | Frames | Smart Upscale with denoising | AI Remaster | Error reduction |
+| Test footage | Frames | Smart Upscale with denoising | Neural Restoration | Error reduction |
 |---|---:|---:|---:|---:|
 | Hayes and Looper | 145 | 2.437 | 2.060 | 15.5% |
 | Drive, studio and courtroom shots | 352 | 3.712 | 3.283 | 11.6% |

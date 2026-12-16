@@ -108,7 +108,7 @@ void face_contrast(VideoFrame& face, const Face& f, std::vector<int>& rows)
 }
 
 // Restore the aligned face to disc coordinates. Bilinear resampling softens
-// the new high frequencies, so use bounded Catmull-Rom for AI Remaster.
+// the new high frequencies, so use bounded Catmull-Rom for Neural Restoration.
 float cubic(float a, float b, float c, float d, float t)
 {
     return b + .5f*t*((c-a) + t*((2*a-5*b+4*c-d) + t*(3*(b-c)+d-a)));
