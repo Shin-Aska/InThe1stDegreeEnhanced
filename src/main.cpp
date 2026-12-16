@@ -13,9 +13,9 @@ namespace {
 void usage(std::ostream& output)
 {
     output << "Usage:\n"
-           << "  disc-inspect info <disc.cue>\n"
-           << "  disc-inspect list <disc.cue> [directory]\n"
-           << "  disc-inspect hash <disc.cue> <file>\n";
+           << "  disc-inspect info <disc.cue|disc.iso>\n"
+           << "  disc-inspect list <disc.cue|disc.iso> [directory]\n"
+           << "  disc-inspect hash <disc.cue|disc.iso> <file>\n";
 }
 
 std::string utf8_text(const std::filesystem::path& path)
@@ -41,14 +41,14 @@ int run(int argc, Character** argv)
         return 2;
     }
 
-    const std::filesystem::path cue_path(argv[2]);
+    const std::filesystem::path disc_path(argv[2]);
     const auto path = argc == 4 ? utf8_text(argv[3]) : std::string{};
     try {
-        disc::Image image(cue_path);
+        disc::Image image(disc_path);
         if (info) {
             std::cout << "Volume: " << image.volume_label() << '\n'
                       << "Image: " << utf8_text(image.image_path()) << '\n'
-                      << "Track: MODE1/2352\n"
+                      << "Track: MODE1/" << image.sector_size() << '\n'
                       << "ISO 9660 blocks: " << image.block_count() << '\n';
         } else if (list) {
             for (const auto& entry : image.list(path)) {
@@ -70,7 +70,7 @@ int run(int argc, Character** argv)
         }
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "disc-inspect: " << utf8_text(cue_path);
+        std::cerr << "disc-inspect: " << utf8_text(disc_path);
         if (!path.empty()) {
             std::cerr << " [" << path << ']';
         }

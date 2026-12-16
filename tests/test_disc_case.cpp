@@ -453,7 +453,7 @@ void sample_cases(const std::shared_ptr<Data>& data, disc::Image& first, disc::I
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 3 && argc != 4) throw std::runtime_error("Expected both CUEs and an optional reply route file");
+    if (argc != 3 && argc != 4) throw std::runtime_error("Expected both discs and an optional reply route file");
     disc::Image first(argv[1]), second(argv[2]);
     auto data = std::make_shared<story::Data>(first);
     verify(data);

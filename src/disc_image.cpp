@@ -75,6 +75,7 @@ std::uint64_t track_sector(std::string_view time)
 struct Track {
     std::filesystem::path image_path;
     std::uint64_t start_sector = 0;
+    std::uint64_t sector_size = payload_size;
 };
 
 bool is_track_one(std::string_view token)
@@ -118,9 +119,10 @@ Track read_cue(const std::filesystem::path& path)
                 const auto number = next_token(line);
                 const auto type = upper_ascii(next_token(line));
                 if (track.image_path.empty() || track_seen || !is_track_one(number) ||
-                    type != "MODE1/2352") {
-                    throw std::runtime_error("Expected one TRACK 01 MODE1/2352 after FILE");
+                    (type != "MODE1/2352" && type != "MODE1/2048")) {
+                    throw std::runtime_error("Expected one TRACK 01 MODE1/2352 or MODE1/2048 after FILE");
                 }
+                track.sector_size = type == "MODE1/2352" ? raw_sector_size : payload_size;
                 track_seen = true;
             } else if (directive == "INDEX") {
                 const auto number = next_token(line);
@@ -164,17 +166,22 @@ std::ifstream open_image(const std::filesystem::path& path)
     return image;
 }
 
-void read_payload(std::ifstream& image, std::uint64_t payload_offset, std::span<std::byte> destination)
+void read_payload(std::ifstream& image, std::uint64_t sector_size, std::uint64_t payload_offset,
+                  std::span<std::byte> destination)
 {
     while (!destination.empty()) {
-        const auto sector = payload_offset / payload_size;
-        const auto within_sector = payload_offset % payload_size;
-        const auto count = std::min<std::size_t>(destination.size(), payload_size - within_sector);
-        const auto physical = sector * raw_sector_size + payload_offset_in_sector + within_sector;
+        // ISO payloads are contiguous. Raw Mode 1 sectors wrap each block in a header and trailer.
+        auto physical = payload_offset;
+        auto count = destination.size();
+        if (sector_size == raw_sector_size) {
+            const auto within_sector = payload_offset % payload_size;
+            count = std::min<std::size_t>(count, payload_size - within_sector);
+            physical = (payload_offset / payload_size) * sector_size + payload_offset_in_sector + within_sector;
+        }
         image.seekg(static_cast<std::streamoff>(physical));
         image.read(reinterpret_cast<char*>(destination.data()), static_cast<std::streamsize>(count));
         if (!image) {
-            throw std::runtime_error("Could not read raw sector " + std::to_string(sector));
+            throw std::runtime_error("Could not read image sector " + std::to_string(payload_offset / payload_size));
         }
         destination = destination.subspan(count);
         payload_offset += count;
@@ -215,8 +222,8 @@ std::string_view visible_name(std::string_view name)
 
 } // namespace
 
-File::File(const std::filesystem::path& image_path, std::uint64_t payload_offset, std::uint64_t size)
-    : image_(open_image(image_path)), payload_offset_(payload_offset), size_(size)
+File::File(const Image& image, std::uint64_t payload_offset, std::uint64_t size)
+    : image_(open_image(image.image_path())), sector_size_(image.sector_size()), payload_offset_(payload_offset), size_(size)
 {
 }
 
@@ -224,7 +231,7 @@ std::size_t File::read(std::span<std::byte> destination)
 {
     const auto remaining = size_ - position_;
     const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(destination.size(), remaining));
-    read_payload(image_, payload_offset_ + position_, destination.first(count));
+    read_payload(image_, sector_size_, payload_offset_ + position_, destination.first(count));
     position_ += count;
     return count;
 }
@@ -237,19 +244,23 @@ void File::seek(std::uint64_t position)
     position_ = position;
 }
 
-Image::Image(const std::filesystem::path& cue_path)
+Image::Image(const std::filesystem::path& disc_path)
 {
-    auto track = read_cue(std::filesystem::absolute(cue_path));
+    const auto path = std::filesystem::absolute(disc_path);
+    auto track = upper_ascii(path_text(path.extension())) == ".ISO" ? Track{path} : read_cue(path);
     image_path_ = std::move(track.image_path);
     track_start_ = track.start_sector;
+    sector_size_ = track.sector_size;
     image_ = open_image(image_path_);
 
     const auto size = std::filesystem::file_size(image_path_);
     if (size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamoff>::max()) ||
-        size % raw_sector_size != 0) {
-        throw std::runtime_error("Image size is out of range or ends in an incomplete raw sector");
+        size % sector_size_ != 0) {
+        throw std::runtime_error(sector_size_ == raw_sector_size
+            ? "Image size is out of range or ends in an incomplete raw sector"
+            : "ISO image size is out of range or ends in an incomplete 2,048-byte block");
     }
-    const auto sectors = size / raw_sector_size;
+    const auto sectors = size / sector_size_;
     if (sectors <= track_start_ + first_volume_descriptor) {
         throw std::runtime_error("Image ends before the ISO 9660 volume descriptors");
     }
@@ -257,7 +268,7 @@ Image::Image(const std::filesystem::path& cue_path)
     std::array<std::byte, payload_size> block{};
     const auto track_blocks = sectors - track_start_;
     for (auto lba = first_volume_descriptor; lba < track_blocks; ++lba) {
-        read_payload(image_, (track_start_ + lba) * payload_size, block);
+        read_payload(image_, sector_size_, (track_start_ + lba) * payload_size, block);
         const std::string_view id(reinterpret_cast<const char*>(block.data() + 1), 5);
         if (id != "CD001" || value(block[6]) != 1) {
             throw std::runtime_error("Invalid ISO 9660 volume descriptor at block " + std::to_string(lba));
@@ -328,7 +339,7 @@ std::vector<Image::Record> Image::read_directory(const Record& directory)
         const auto count = static_cast<std::size_t>(
             std::min(payload_size, directory.entry.size - offset));
         auto remaining = std::span(block).first(count);
-        read_payload(image_, start + offset, remaining);
+        read_payload(image_, sector_size_, start + offset, remaining);
 
         while (!remaining.empty() && remaining.front() != std::byte{0}) {
             auto record = parse_record(remaining);
@@ -391,7 +402,7 @@ File Image::open_file(std::string_view path)
     if (record.entry.is_directory) {
         throw std::runtime_error("Path is a directory");
     }
-    return File(image_path_, (track_start_ + record.first_block) * payload_size, record.entry.size);
+    return File(*this, (track_start_ + record.first_block) * payload_size, record.entry.size);
 }
 
 } // namespace disc

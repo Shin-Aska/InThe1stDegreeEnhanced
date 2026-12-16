@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 set(CPACK_PACKAGE_NAME "${PROJECT_NAME}")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Native SDL3 player for In the 1st Degree CUE/BIN discs")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Native SDL3 player for In the 1st Degree ISO and CUE/BIN disc images")
 set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/Shin-Aska/InThe1stDegreeEnhanced")
 set(CPACK_VERBATIM_VARIABLES ON)
 set(app inthe1stdegreeenhanced)

@@ -48,15 +48,14 @@ def record(name, block, size, *, directory=False):
     return data
 
 
-def write_fixture(path, files):
+def fixture_blocks(files, label=b"TESTDISC", directory=b"MOVIES"):
     blocks = [bytearray(2048) for _ in range(40)]
 
-    # A boot record can precede the primary descriptor. The CUE starts the track
-    # one physical sector into the image.
+    # A boot record can precede the primary descriptor.
     blocks[16][:7] = b"\x00CD001\x01"
     primary = blocks[17]
     primary[:7] = b"\x01CD001\x01"
-    primary[40:72] = b"TESTDISC".ljust(32)
+    primary[40:72] = label.ljust(32)
     primary[80:88] = both_endian(len(blocks), 4)
     primary[128:132] = both_endian(2048, 2)
     primary[156:190] = record(b"\0", 20, 4096, directory=True)
@@ -65,7 +64,7 @@ def write_fixture(path, files):
     root_entries = (
         record(b"\0", 20, 4096, directory=True),
         record(b"\1", 20, 4096, directory=True),
-        record(b"MOVIES", 22, 2048, directory=True),
+        record(directory, 22, 2048, directory=True),
     )
     root_data = b"".join(root_entries)
     blocks[20][: len(root_data)] = root_data
@@ -85,7 +84,11 @@ def write_fixture(path, files):
             file_block += 1
     child_data = b"".join(child_entries)
     blocks[22][: len(child_data)] = child_data
+    return blocks
 
+
+def write_raw(path, blocks):
+    # The CUE starts this track one physical sector into the image.
     sector_header = bytes((0,)) + b"\xff" * 10 + bytes((0, 0, 2, 0, 1))
     with path.open("wb") as image:
         image.write(bytes(2352))
@@ -111,20 +114,36 @@ def test_synthetic(cli):
         files = {"FRAMES.DAT": bytes(range(256)) * 13 + bytes(37)}
         for size in (55, 56, 63, 64, 65):
             files[f"LEN{size}.DAT"] = bytes(range(size))
-        write_fixture(image, files)
+        blocks = fixture_blocks(files)
+        write_raw(image, blocks)
+        iso = root / "caf\u00e9 disc.IsO"
+        iso_data = b"".join(blocks)
+        iso.write_bytes(iso_data)
+        indexed = root / "indexed.cue"
+        indexed.write_text('FILE "indexed.bin" BINARY\nTRACK 01 MODE1/2048\nINDEX 01 00:00:01\n', encoding="ascii")
+        (root / "indexed.bin").write_bytes(bytes(2048) + iso_data)
 
-        info = run(cli, "info", cue)
-        assert "Volume: TESTDISC\n" in info, info
-        assert "ISO 9660 blocks: 40\n" in info, info
-        assert run(cli, "list", cue).splitlines() == ["DIR\t-\tMOVIES", "FILE\t0\tEMPTY"]
-        assert "FILE\t3365\tFRAMES.DAT\n" in run(cli, "list", cue, "/movies")
-        for name, content in files.items():
-            path = f"movies\\{name.lower()};1"
-            digest = hashlib.sha256(content).hexdigest()
-            assert run(cli, "hash", cue, path).strip() == f"{digest}  {path}"
-        assert run(cli, "hash", cue, "EMPTY").split()[0] == hashlib.sha256(b"").hexdigest()
-        run(cli, "hash", cue, "MOVIES/UNKNOWN", error="path component not found")
-        run(cli, "hash", cue, "MOVIES", error="Path is a directory")
+        for disc, sector_size in ((cue, 2352), (iso, 2048), (indexed, 2048)):
+            info = run(cli, "info", disc)
+            assert "Volume: TESTDISC\n" in info, info
+            assert f"Track: MODE1/{sector_size}\n" in info, info
+            assert "ISO 9660 blocks: 40\n" in info, info
+            assert run(cli, "list", disc).splitlines() == ["DIR\t-\tMOVIES", "FILE\t0\tEMPTY"]
+            assert "FILE\t3365\tFRAMES.DAT\n" in run(cli, "list", disc, "/movies")
+            for name, content in files.items():
+                path = f"movies\\{name.lower()};1"
+                digest = hashlib.sha256(content).hexdigest()
+                assert run(cli, "hash", disc, path).strip() == f"{digest}  {path}"
+            assert run(cli, "hash", disc, "EMPTY").split()[0] == hashlib.sha256(b"").hexdigest()
+            run(cli, "hash", disc, "MOVIES/UNKNOWN", error="path component not found")
+            run(cli, "hash", disc, "MOVIES", error="Path is a directory")
+
+        iso.write_bytes(iso_data[:-2048])
+        run(cli, "info", iso, error="volume size is out of range")
+        iso.write_bytes(iso_data[:-1])
+        run(cli, "info", iso, error="incomplete 2,048-byte block")
+        iso.write_bytes(bytes(len(iso_data)))
+        run(cli, "info", iso, error="Invalid ISO 9660 volume descriptor")
 
         invalid = root / "invalid.cue"
         for source, error in (
@@ -142,23 +161,22 @@ def test_synthetic(cli):
         run(cli, "info", cue, error="incomplete raw sector")
 
 
-def verify_originals(cli, cue_dir):
-    for volume, files in SAMPLES.items():
-        cue = cue_dir / f"{volume}.cue"
-        info = run(cli, "info", cue)
+def verify_originals(cli, discs):
+    for disc, (volume, files) in zip(discs, SAMPLES.items(), strict=True):
+        info = run(cli, "info", disc)
         assert f"Volume: {volume}\n" in info, info
         for path, expected in files.items():
             parent, filename = path.rsplit("/", 1)
-            listing = run(cli, "list", cue, parent)
+            listing = run(cli, "list", disc, parent)
             assert any(line.endswith(f"\t{filename}") for line in listing.splitlines()), listing
-            actual = run(cli, "hash", cue, path).strip()
-            assert actual == f"{expected}  {path}", (cue, actual, expected)
+            actual = run(cli, "hash", disc, path).strip()
+            assert actual == f"{expected}  {path}", (disc, actual, expected)
             print(f"{expected}  {volume}/{path}")
 
 
 if __name__ == "__main__":
     executable = Path(sys.argv[1]).resolve()
-    if len(sys.argv) == 3:
-        verify_originals(executable, Path(sys.argv[2]).resolve())
+    if len(sys.argv) > 2:
+        verify_originals(executable, map(Path, sys.argv[2:]))
     else:
         test_synthetic(executable)

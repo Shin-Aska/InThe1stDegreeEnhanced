@@ -21,19 +21,19 @@ def read_bitmap(path):
     return width, abs(height), step, rows[::-1] if height > 0 else rows
 
 
-def snapshot(exe, cue, movie, time, path, *options):
+def snapshot(exe, disc, movie, time, path, *options):
     env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software")
     if "--video" not in options:
         options = ("--video", "original", *options)
-    result = subprocess.run([exe, cue, movie, *options, "--at", str(time), "--snapshot", path],
+    result = subprocess.run([exe, disc, movie, *options, "--at", str(time), "--snapshot", path],
                             check=True, capture_output=True, text=True, env=env, timeout=45)
-    assert movie in result.stdout and "bytes read through the CUE" in result.stdout, result.stdout
+    assert movie in result.stdout and "bytes read from the disc image" in result.stdout, result.stdout
     return read_bitmap(path)
 
 
-def verify_tape(exe, cues, work):
+def verify_tape(exe, discs, work):
     clip = "MOVIES1/RUBTAPES/RTP_2.MOV"
-    disc = cues / "1STDEGREE1.cue"
+    disc = discs[0]
     first = snapshot(exe, disc, clip, 6, work / "first.bmp")
     second = snapshot(exe, disc, clip, 9, work / "second.bmp")
     reference = snapshot(exe, disc, clip, 9, work / "explicit.bmp", "--scene",
@@ -69,13 +69,13 @@ def verify_tape(exe, cues, work):
                          "RSRC1/AL236_1.MHK", "250", "250", "252", "48", "320", "240")
     assert composed == reference, "The second part of the extended tape record lost the TV opening"
 
-    snapshot(exe, cues / "1STDEGREE2.cue", "MOVIES2/DEFWITN/305.MOV", 2, work / "disc2.bmp")
+    snapshot(exe, discs[1], "MOVIES2/DEFWITN/305.MOV", 2, work / "disc2.bmp")
 
 
-def verify_office(exe, cues, work):
+def verify_office(exe, discs, work):
     env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software")
     path = work / "office.bmp"
-    result = subprocess.run([exe, cues / "1STDEGREE1.cue", "--snapshot", path],
+    result = subprocess.run([exe, discs[0], "--snapshot", path],
                             capture_output=True, text=True, env=env, timeout=45)
     assert result.returncode == 0, result.stderr
     assert "Office loaded | 3 witness collections | 4 tape collections | 11 documents" in result.stderr, result.stderr
@@ -84,19 +84,19 @@ def verify_office(exe, cues, work):
     colors = {rows[y][x * step:x * step + 3]
               for y in range(height // 3, 2 * height // 3, 7)
               for x in range(width // 2, 9 * width // 10, 11)}
-    assert len(colors) > 120, "The CUE office artwork was missing from its preview"
+    assert len(colors) > 120, "The office artwork was missing from its preview"
 
 
-def verify_closing_news(exe, cues, work):
+def verify_closing_news(exe, discs, work):
     env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software")
-    disc = cues / "1STDEGREE1.cue"
+    disc = discs[0]
     for asset in (411, 414):
         path = work / f"news-{asset}.bmp"
         result = subprocess.run([exe, disc, "--asset", "1", str(asset), "--snapshot", path],
                                 capture_output=True, text=True, env=env, timeout=45)
         clip = f"MOVIES1/CLOSNEWS/{asset}.MOV"
         assert result.returncode == 0, result.stderr
-        assert clip in result.stdout and "bytes read through the CUE" in result.stdout, result.stdout
+        assert clip in result.stdout and "bytes read from the disc image" in result.stdout, result.stdout
         assert f"ASET:{asset}" in result.stderr and "tBMP:11000" in result.stderr, result.stderr
         width, height, step, rows = read_bitmap(path)
 
@@ -115,18 +115,18 @@ def verify_closing_news(exe, cues, work):
         assert credits[bytes(3)] > sum(credits.values()) * .75, "The credits background is missing its transparent pixels"
 
 
-def verify_scene_edges(exe, cues, work):
+def verify_scene_edges(exe, discs, work):
     env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software")
 
     def frame(disc, asset, movie, size, mode):
         path = work / f"scene-{disc}-{asset}.bmp"
-        result = subprocess.run([exe, cues / f"1STDEGREE{disc}.cue", "--asset", str(disc), str(asset),
+        result = subprocess.run([exe, discs[disc - 1], "--asset", str(disc), str(asset),
                                  "--video", mode, "--snapshot", path],
                                 capture_output=True, text=True, env=env, timeout=45)
         assert result.returncode == 0, result.stderr
         scale = 1 if mode == "original" else 2
         expected = f"{movie} | {size[0]*scale}x{size[1]*scale}"
-        assert expected in result.stdout and "bytes read through the CUE" in result.stdout, result.stdout
+        assert expected in result.stdout and "bytes read from the disc image" in result.stdout, result.stdout
         return read_bitmap(path)
 
     for mode in ("original", "soft"):
@@ -142,33 +142,32 @@ def verify_scene_edges(exe, cues, work):
         assert all(rows[below][x:x+3] == bytes((12, 8, 5)) for x in range(start, stop, step))
 
 
-def verify_paired_discs(exe, cues, work):
-    first = cues / "1STDEGREE1.cue"
-    second = cues / "1STDEGREE2.cue"
+def verify_paired_discs(exe, discs, work):
+    first, second = discs
     for disc, movie in ((first, "MOVIES1/RUBTAPES/RTP_2.MOV"), (second, "MOVIES2/DEFWITN/305.MOV")):
         single = snapshot(exe, disc, movie, 2, work / "single.bmp")
-        paired = snapshot(exe, second, movie, 2, work / "paired.bmp", "--with-cue", first)
+        paired = snapshot(exe, second, movie, 2, work / "paired.bmp", "--with-disc", first)
         assert paired[:3] == single[:3], movie
         # The paired session has a different disc label in the menu bar.
         content_start = single[1] // 10
         assert paired[3][content_start:] == single[3][content_start:], movie
 
     env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software")
-    office = subprocess.run([exe, second, "--with-cue", first, "--snapshot", work / "paired-office.bmp"],
+    office = subprocess.run([exe, second, "--with-disc", first, "--snapshot", work / "paired-office.bmp"],
                             capture_output=True, text=True, env=env, timeout=45)
     assert office.returncode == 0, office.stderr
     assert "Office loaded" in office.stderr, office.stderr
 
-    duplicate = subprocess.run([exe, first, "--with-cue", first, "--snapshot", work / "duplicate.bmp"],
+    duplicate = subprocess.run([exe, first, "--with-disc", first, "--snapshot", work / "duplicate.bmp"],
                                 capture_output=True, text=True, env=env, timeout=45)
-    assert duplicate.returncode != 0 and "Select one CUE for Disc 1 and one for Disc 2" in duplicate.stderr
+    assert duplicate.returncode != 0 and "Select one file for Disc 1 and one for Disc 2" in duplicate.stderr
 
 
-def verify_checkpoint(exe, cues, work, inspector):
-    def fingerprint(cue, archive):
-        return subprocess.check_output([inspector, "hash", cue, archive], text=True, timeout=15).split()[0]
+def verify_checkpoint(exe, discs, work, inspector):
+    def fingerprint(disc, archive):
+        return subprocess.check_output([inspector, "hash", disc, archive], text=True, timeout=15).split()[0]
 
-    first, second = (cues / f"1STDEGREE{disc}.cue" for disc in (1, 2))
+    first, second = discs
     shared = fingerprint(first, "RSRC1/SHARED.MHK")
     first_assets = fingerprint(first, "RSRC1/ASSETLI1.MHK")
     second_assets = fingerprint(second, "RSRC2/ASSETLI2.MHK")
@@ -199,8 +198,8 @@ def verify_checkpoint(exe, cues, work, inspector):
         assert document.returncode == 0, document.stderr
     assert read_bitmap(work / "doc-0.bmp") != read_bitmap(work / "doc-230.bmp"), "The saved scroll position had no effect"
 
-    missing_cue = json.dumps(str(work / "moved.cue"), ensure_ascii=False)
-    moved_header = header.replace(json.dumps(str(first), ensure_ascii=False), missing_cue)
+    missing_disc = json.dumps(str(work / "moved.cue"), ensure_ascii=False)
+    moved_header = header.replace(json.dumps(str(first), ensure_ascii=False), missing_disc)
     moved = resume(moved_header + "office 2 0 357 0 7\n" + history, "moved.bmp", first)
     assert moved.returncode == 0, moved.stderr
 
@@ -233,7 +232,7 @@ def verify_checkpoint(exe, cues, work, inspector):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="cue-play-") as directory:
-        checks = {"office": verify_office, "paired": verify_paired_discs, "checkpoint": verify_checkpoint,
+        checks = {"tape": verify_tape, "office": verify_office, "paired": verify_paired_discs, "checkpoint": verify_checkpoint,
                   "closing-news": verify_closing_news, "scene-edges": verify_scene_edges}
-        verify = checks[sys.argv[3]] if len(sys.argv) >= 4 else verify_tape
-        verify(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory), *map(Path, sys.argv[4:]))
+        discs = (Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())
+        checks[sys.argv[4]](Path(sys.argv[1]).resolve(), discs, Path(directory), *map(Path, sys.argv[5:]))

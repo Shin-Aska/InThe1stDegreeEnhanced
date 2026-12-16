@@ -16,7 +16,7 @@ enum class OfficeShelf { witnesses, tapes, documents };
 struct DiscReference {
     std::uint16_t number;
     std::string asset_digest;
-    std::filesystem::path cue;
+    std::filesystem::path path;
 };
 
 struct OfficePosition {

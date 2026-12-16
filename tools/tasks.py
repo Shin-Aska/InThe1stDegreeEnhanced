@@ -40,12 +40,17 @@ def icon_python():
 def disc_directory():
     # CTest's original-media fixtures use the standard filenames in one folder.
     def complete(folder):
-        return all((folder / f"1STDEGREE{n}.cue").is_file() for n in (1, 2))
+        try:
+            names = {path.stem.lower() for path in folder.iterdir()
+                     if path.suffix.lower() in (".cue", ".iso") and path.is_file()}
+        except OSError:
+            return False
+        return {"1stdegree1", "1stdegree2"} <= names
 
     if value := os.environ.get("DISC_INSPECT_CUE_DIR"):
         folder = Path(value).expanduser().resolve()
         if not complete(folder):
-            sys.exit(f"DISC_INSPECT_CUE_DIR needs 1STDEGREE1.cue and 1STDEGREE2.cue in {folder}")
+            sys.exit(f"DISC_INSPECT_CUE_DIR needs 1STDEGREE1 and 1STDEGREE2 (.cue or .iso) in {folder}")
         return folder
     if complete(ROOT / "discs"):
         return ROOT / "discs"

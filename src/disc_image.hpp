@@ -18,6 +18,8 @@ struct Entry {
     bool is_directory;
 };
 
+class Image;
+
 class File {
 public:
     [[nodiscard]] std::uint64_t size() const { return size_; }
@@ -27,9 +29,10 @@ public:
 
 private:
     friend class Image;
-    File(const std::filesystem::path& image_path, std::uint64_t payload_offset, std::uint64_t size);
+    File(const Image& image, std::uint64_t payload_offset, std::uint64_t size);
 
     std::ifstream image_;
+    std::uint64_t sector_size_;
     std::uint64_t payload_offset_;
     std::uint64_t size_;
     std::uint64_t position_ = 0;
@@ -37,10 +40,11 @@ private:
 
 class Image {
 public:
-    explicit Image(const std::filesystem::path& cue_path);
+    explicit Image(const std::filesystem::path& disc_path);
 
     [[nodiscard]] const std::string& volume_label() const { return volume_label_; }
     [[nodiscard]] const std::filesystem::path& image_path() const { return image_path_; }
+    [[nodiscard]] std::uint64_t sector_size() const { return sector_size_; }
     [[nodiscard]] std::uint64_t block_count() const { return block_count_; }
 
     [[nodiscard]] std::vector<Entry> list(std::string_view path);
@@ -58,6 +62,7 @@ private:
 
     std::filesystem::path image_path_;
     std::ifstream image_;
+    std::uint64_t sector_size_;
     std::uint64_t track_start_ = 0;
     std::uint64_t block_count_ = 0;
     std::string volume_label_;

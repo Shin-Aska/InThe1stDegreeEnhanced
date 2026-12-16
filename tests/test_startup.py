@@ -25,6 +25,7 @@ with tempfile.TemporaryDirectory() as folder:
 
     help_result = launch("--help")
     assert help_result.returncode == 0 and b"--with-cue" in help_result.stdout, help_result
+    assert b"--with-disc" in help_result.stdout and b"disc.iso" in help_result.stdout
     assert b"--video" in help_result.stdout
     assert b"--no-denoise" not in help_result.stdout and b"--no-face-detail" not in help_result.stdout
     assert b"ai = Smart Upscale" in help_result.stdout and b"remastered = AI Remaster" in help_result.stdout
@@ -36,4 +37,8 @@ with tempfile.TemporaryDirectory() as folder:
     failure = launch("--no-denoise", "--no-face-detail", bad_cue, "--snapshot", "unexpected.bmp")
     assert failure.returncode == 1, failure
     assert b"CUE sheet must contain FILE, TRACK, and INDEX 01" in failure.stderr, failure
+    bad_iso = Path(folder) / "broken.ISO"
+    bad_iso.write_bytes(bytes(17 * 2048))
+    failure = launch(bad_iso, "--snapshot", "unexpected.bmp")
+    assert failure.returncode == 1 and b"Invalid ISO 9660 volume descriptor" in failure.stderr, failure
     assert not (Path(folder) / "unexpected.bmp").exists()

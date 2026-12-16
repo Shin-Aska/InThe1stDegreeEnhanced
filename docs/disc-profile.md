@@ -1,6 +1,6 @@
 # Native disc profile
 
-This profile targets the two English game images. The native player uses the ISO reader on the CUEs. It treats the Disc 1 file `DEGREE.EX_` as a read-only resource, with SHA-256 `68cc3833653e4b53545156ea5aa3cf9708cc7f76533ad072b6fb815c5b72b761`. It matches the installed DEGREE.EXE. The addresses below are segment numbers in decimal and offsets in hexadecimal, before relocations. They describe static evidence. No guest services are required.
+This profile targets the two English game images. The player reads ISO 9660 from standalone `.iso` images with 2,048-byte blocks or from a single CUE data track (`MODE1/2352` or `MODE1/2048`). The volume labels `1STDEGREE1` and `1STDEGREE2` identify the discs regardless of filename. It treats the Disc 1 file `DEGREE.EX_` as a read-only resource, with SHA-256 `68cc3833653e4b53545156ea5aa3cf9708cc7f76533ad072b6fb815c5b72b761`. It matches the installed DEGREE.EXE. The addresses below are segment numbers in decimal and offsets in hexadecimal, before relocations. They describe static evidence. No guest services are required.
 
 ## Data and control flow
 
@@ -48,7 +48,7 @@ The evidence above comes from the supplied files. The table selectors, state tra
 
 ## Native behavior and limits
 
-* The office uses the CUE's QUESTI14 and THEMES18 bitmap fonts and SHARED artwork. 25:16b8, 1775 and 18f9 distinguish a first trip from the first departure (110 through 112). 27:0d15 ends Ruby's visit without a departure and substitutes Simon's introduction 103. The game retains progress on topics when switching between witnesses.
+* The office uses the disc's QUESTI14 and THEMES18 bitmap fonts and SHARED artwork. 25:16b8, 1775 and 18f9 distinguish a first trip from the first departure (110 through 112). 27:0d15 ends Ruby's visit without a departure and substitutes Simon's introduction 103. The game retains progress on topics when switching between witnesses.
 * The SDL3 application menu, key bindings, replay screen and save files are native designs. Version 4 records both opening rows and submission separately. The version 3 reader translates the old two-step opening and retains later testimony when it follows an early rest that the older build allowed the player to undo. The new rules reject actions after a directed ruling.
 * Restoring a case and skipping to a decision use disc stills. Loading resumes after the saved choice. In-progress movie positions, preview flags and MIDI playheads are transient. The player offers the native results panel from the end title.
 * GeneralUser GS with [the author's FluidSynth settings](https://github.com/mrbumpy409/GeneralUser-GS/blob/684543d5e5efaef08d02be50dcda8d552478fa60/documentation/README.md#302-fluidsynth) is a modern playback choice. The historical hardware mix, device latency, exact fade synchronization with video, and behavior of every skipped or interrupted transition remain unconfirmed.
@@ -56,12 +56,12 @@ The evidence above comes from the supplied files. The table selectors, state tra
 
 ## Reproduction checks
 
-Configure the CUE directory as described in [build instructions](https://github.com/Shin-Aska/InThe1stDegreeEnhanced#building-from-source). Run CTest with `-R "cue-play.(disc-case|story-player|movie-timing)" -V` to see the case and movie checks. The tests do not run guest software or use a mounted volume.
+Configure the directory containing both discs as described in [build instructions](https://github.com/Shin-Aska/InThe1stDegreeEnhanced#building-from-source). Run CTest with `-R "cue-play.(disc-case|story-player|movie-timing)" -V` to see the case and movie checks. The tests do not run guest software or use a mounted volume.
 
-* `test-movie-timing` checks 13 edited movies, including silence, partial frames, reused frames and audio lengths. Run `test-movie-timing <disc1.cue> <disc2.cue> --all` for a complete decode. Each output row gives the movie path, movie length, audio length and all frame times, measured in 600 Hz ticks.
+* `test-movie-timing` checks 13 edited movies, including silence, partial frames, reused frames and audio lengths. Run `test-movie-timing <disc1> <disc2> --all` for a complete decode. Each output row gives the movie path, movie length, audio length and all frame times, measured in 600 Hz ticks.
 
 * `test-disc-case` checks answer thresholds, media on both discs, alternate roots, opening edits, the special Simon introduction, migration and the score boundaries at 17/18, 25/26, 40/41, 50/51, 59/60, 66/67 and 84/85. In 2,048 simulated cases with a fixed random seed, 137 reached the jury and 1,911 ended by directed ruling. The simulation often dismisses witnesses early. These counts describe test coverage only.
-* `test-story-player` sends SDL input through the same player implementation as the game, starting with Disc 1. It uses a software renderer, accelerated time and a temporary save directory. It checks documents and multi-part tapes, preview completion and cancellation, editable openings, disc handoff, save replay, defense controls, all four homicide outcomes, the directed ruling, credits and rejection of an impossible history. For additional verification outside CTest, run `test-story-player <disc1.cue> <scratch-directory> --capture --audio` with SDL's dummy video and audio drivers. This decodes the scenes along each route, checks music selection and writes local QA frames. No captured output or disc material is included in the packages.
+* `test-story-player` sends SDL input through the same player implementation as the game, starting with Disc 1. It uses a software renderer, accelerated time and a temporary save directory. It checks documents and multi-part tapes, preview completion and cancellation, editable openings, disc handoff, save replay, defense controls, all four homicide outcomes, the directed ruling, credits and rejection of an impossible history. For additional verification outside CTest, run `test-story-player <disc1> <scratch-directory> --capture --audio` with SDL's dummy video and audio drivers. This decodes the scenes along each route, checks music selection and writes local QA frames. No captured output or disc material is included in the packages.
 
 | Case path in tests | Score | Grand theft | Homicide |
 | --- | ---: | --- | --- |

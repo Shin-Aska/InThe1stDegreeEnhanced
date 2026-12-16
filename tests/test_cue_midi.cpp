@@ -120,7 +120,7 @@ void verify_midi(const std::filesystem::path& cue_path, std::string_view archive
 int main(int argc, char** argv)
 {
     try {
-        if (argc != 3) throw std::runtime_error("Pass Disc 1 and Disc 2 CUE sheets");
+        if (argc != 3) throw std::runtime_error("Pass Disc 1 and Disc 2 (.cue or .iso)");
         verify_midi(argv[1], "MIDI3WIN.MHK", 1304);
         verify_midi(argv[1], "RSRC1/MIDI1WIN.MHK", 1103);
         verify_midi(argv[2], "RSRC2/MIDI2WIN.MHK", 1202);

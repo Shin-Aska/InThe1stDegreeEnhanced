@@ -87,7 +87,7 @@ int scan(disc::Image& disc, const std::string& directory)
 
 int main(int argc, char** argv) try
 {
-    if (argc < 3) throw std::runtime_error("Expected the two game CUE paths");
+    if (argc < 3) throw std::runtime_error("Expected both game disc paths");
     disc::Image one(argv[1]), two(argv[2]);
     if (argc > 3 && std::string_view(argv[3]) == "--all") {
         if (scan(one, "MOVIES1") != 198 || scan(two, "MOVIES2") != 216)

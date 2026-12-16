@@ -189,7 +189,7 @@ void verify_scenes(const std::filesystem::path& first, const std::filesystem::pa
 int main(int argc, char** argv)
 {
     try {
-        if (argc != 3) throw std::runtime_error("Pass Disc 1 and Disc 2 CUE sheets");
+        if (argc != 3) throw std::runtime_error("Pass Disc 1 and Disc 2 (.cue or .iso)");
         verify_scenes(argv[1], argv[2]);
         std::cout << "Verified both ASET archives, including trial timing, verdicts, closing news, and 188 answer scenes\n";
         return 0;

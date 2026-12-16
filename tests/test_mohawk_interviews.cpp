@@ -88,7 +88,7 @@ void verify_interviews(const std::filesystem::path& cue)
 int main(int argc, char** argv)
 {
     try {
-        if (argc != 2) throw std::runtime_error("Pass the path to the original CUE sheet");
+        if (argc != 2) throw std::runtime_error("Pass the path to the original disc (.cue or .iso)");
         verify_interviews(std::filesystem::path(argv[1]));
         return 0;
     } catch (const std::exception& error) {

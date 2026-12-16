@@ -57,7 +57,7 @@ std::vector<Id> ids(Bytes bytes)
     return result;
 }
 
-// The CUE's uncompressed DEGREE.EX_ is data only. Fixed offsets below apply
+// The disc's uncompressed DEGREE.EX_ is data only. Fixed offsets below apply
 // specifically to this release. Never run code or accept offsets from a save.
 Profile read_profile(disc::Image& disc)
 {

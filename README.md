@@ -6,13 +6,13 @@
 
 A native C++20 and SDL3 player for the original two English **In the 1st Degree** CDs. Investigate the case, interview witnesses, examine tapes and documents, then try the case through the verdict and closing news.
 
-**Bring your own game discs.** The player reads the CUE sheets and their referenced images directly. It needs no mounted drives, Windows 3.1 installation, Win16 runtime or DOSBox. The game data is separate from the player.
+**Bring your own game discs.** The player reads standalone ISO images and CUE/BIN pairs directly. You can use either format for each disc. It needs no mounted drives, Windows 3.1 installation, Win16 runtime or DOSBox. The game data is separate from the player.
 
 ## Play
 
 1. Get the Windows x64 ZIP or Debian 13 amd64 package from [Releases](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/releases). For development builds, open a successful [Actions run](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/actions/workflows/build.yml) and download the artifact for your system.
 2. On Windows, extract the player ZIP and open `InThe1stDegreeEnhanced.exe` in the extracted folder. Keep its DLLs and `soundfonts` folder together. On Debian, run `sudo apt install ./inthe1stdegreeenhanced_*_amd64.deb` in the download folder and launch it from Games.
-3. Keep each CUE beside the image it names. On first launch, select both CUEs or just `1STDEGREE1.cue`. The player finds `1STDEGREE2.cue` beside it or lets you choose it from another folder. It remembers both locations and loads Disc 2 automatically at trial. Use **File → Open discs** to change them.
+3. On first launch, select both discs or just Disc 1. For an ISO, select the `.iso` file. For CUE/BIN, select the `.cue` file and keep its BIN beside it. The player looks for `1STDEGREE2.iso` or `1STDEGREE2.cue` beside Disc 1, remembers both locations and loads Disc 2 at trial. Use **File → Open discs** to change them.
 4. Choose **Start new game** for the introduction or **Skip to office** to begin investigating.
 
 Choose **Original**, **Soft**, **Smart Upscale** or **AI Remaster** under **View**, even while paused. Smart Upscale is the default. Both neural modes automatically reduce video noise and refine recognized faces. [AI Remaster](docs/ai-remastered.md) also restores still photographs, portraits, scenery and the game interface directly from the two discs. Document enlargement preserves every source pixel. No replacement artwork or movies are required. Both neural filters run offline and fall back to Soft when OpenGL 3.3 or floating-point render targets are unavailable. The game remembers your visual mode and fullscreen choice across launches.
@@ -43,7 +43,7 @@ Choose the task for the OS running the editor or its remote workspace. Editor bu
 
 Install the native dependencies below first. Windows needs `python` on PATH and the Python 3.12 launcher. Linux uses `python3`. For the shared CLion test command, make `python` available on Linux by activating the virtual environment or installing `python-is-python3` on Debian. The runner reuses a prepared `.venv` or creates its own icon environment in the build folder. Set `IN1D_GENERALUSER_DIR` in the editor environment to use a local SoundFont cache.
 
-**Run all tests** automatically includes the original-disc tests when the player has remembered both standard CUEs in one folder. You can also put them and their images in the ignored `discs/` folder or set `DISC_INSPECT_CUE_DIR` in the editor environment. Without a matching pair, the runner reports that only the media-free tests are enabled. Run tasks use the player's normal disc picker and saved preferences.
+**Run all tests** automatically includes the original-disc tests when the player has remembered both discs in one folder under the standard names `1STDEGREE1` and `1STDEGREE2`, each with a `.cue` or `.iso` extension. You can also put the disc files in the ignored `discs/` folder or set `DISC_INSPECT_CUE_DIR` in the editor environment. Without a matching pair, the runner reports that only the media-free tests are enabled. Run tasks use the player's normal disc picker and saved preferences.
 
 ### Windows x64
 
@@ -75,7 +75,7 @@ cpack --config build/CPackConfig.cmake -B build/packages
 
 ### Test with your discs
 
-The default tests cover a synthetic disc, player startup, icon generation, checkpoint writing and legacy rules. To enable the full suite, pass `-CueDirectory "D:\Games\Discs"` to the Windows build script or add `-DDISC_INSPECT_CUE_DIR=/path/to/discs` to the Linux configure command. Include both English CUEs with the filenames above. Rebuild before running CTest. Test outputs and snapshots belong in the build directory.
+The default tests cover synthetic ISO and CUE/BIN discs, mixed-format disc selection, player startup, icon generation, checkpoint writing and legacy rules. To enable the full suite, pass `-CueDirectory "D:\Games\Discs"` to the Windows build script or add `-DDISC_INSPECT_CUE_DIR=/path/to/discs` to the Linux configure command. Include both English discs with the standard filenames above. If both formats exist for one disc, the tests use its CUE. Rebuild before running CTest. Test outputs and snapshots belong in the build directory.
 
 The `disc-inspect` command-line tool is built alongside the player. Run `disc-inspect --help` for usage. It is a development tool and stays out of player packages.
 

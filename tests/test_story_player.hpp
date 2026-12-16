@@ -207,6 +207,20 @@ struct StoryDriver {
         player.finish_selection();
     }
 
+    static void check_disc_formats(const fs::path& directory, const Launch& launch)
+    {
+        // Synthetic discs have a catalog but no story. Use the normal trial handoff to attach the other disc.
+        const auto file = directory / "discs.ini";
+        Player game(launch, {}, file);
+        StoryDriver ui{game, directory, false};
+        const std::array paths{launch.disc, launch.additional_disc};
+        game.open_discs(std::span{paths}.first(launch.additional_disc.empty() ? 1 : 2), OpenMode::preview);
+        auto& selected = *game.media_.front();
+        ui.require(game.require_case_disc(selected, selected.number == 1 ? 2 : 1, DiscSelection::story_trial),
+                   "Failed to pair game discs");
+        game.remember_discs();
+    }
+
     static void check_disc_paths(const fs::path& directory, const fs::path& source1, const fs::path& source2)
     {
         const storage::SaveStage scratch(directory / "paths");
@@ -216,9 +230,10 @@ struct StoryDriver {
         fs::create_directory(second.parent_path());
         // Relocate only tiny CUEs. Both reference the user's original images in place.
         const auto link = [](const fs::path& path, const fs::path& source) {
-            const auto image = disc::Image(source).image_path().generic_u8string();
-            std::ofstream(path) << "FILE \"" << std::string(image.begin(), image.end())
-                                << "\" BINARY\n TRACK 01 MODE1/2352\n INDEX 01 00:00:00\n";
+            const disc::Image image(source);
+            const auto filename = image.image_path().generic_u8string();
+            std::ofstream(path) << "FILE \"" << std::string(filename.begin(), filename.end())
+                                << "\" BINARY\n TRACK 01 MODE1/" << image.sector_size() << "\n INDEX 01 00:00:00\n";
         };
         link(first, source1);
         link(second, source2);
@@ -724,7 +739,7 @@ struct StoryDriver {
         key(SDLK_UP);
         require(player.menu_ == 0 && player.menu_row_ == 6, "Menu did not wrap to Quit");
         key(SDLK_DOWN);
-        require(player.menu_row_ == 0, "Menu did not wrap to Open CUE");
+        require(player.menu_row_ == 0, "Menu did not wrap to Open discs");
         key(SDLK_LEFT);
         require(player.menu_ == 2 && player.menu_row_ == 0, "Left from File did not select View");
         key(SDLK_RIGHT);
@@ -1143,7 +1158,7 @@ struct StoryDriver {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc < 3) throw std::runtime_error("Expected a CUE and a scratch directory");
+    if (argc < 3) throw std::runtime_error("Expected a disc and a scratch directory");
     const std::span args{argv + 3, static_cast<std::size_t>(argc-3)};
     const auto enabled = [&](std::string_view flag) {
         return std::ranges::any_of(args, [flag](const char* arg) { return flag == arg; });
@@ -1155,6 +1170,10 @@ int main(int argc, char** argv) try {
     fs::create_directories(output);
     if (std::string_view(argv[1]) == "--test-view") {
         StoryDriver::check_view_settings(output);
+        return 0;
+    }
+    if (std::string_view(argv[1]) == "--test-formats") {
+        StoryDriver::check_disc_formats(output, arguments(argc - 2, argv + 2));
         return 0;
     }
     if (argc == 5 && enabled("--test-discs")) {

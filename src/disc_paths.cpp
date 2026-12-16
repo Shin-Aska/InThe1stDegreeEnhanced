@@ -14,6 +14,31 @@
 namespace cue {
 namespace fs = std::filesystem;
 
+std::vector<fs::path> neighboring_discs(const fs::path& existing, std::uint16_t number)
+{
+    const auto lowercase = [](std::u8string name) {
+        for (auto& c : name) {
+            if (c >= u8'A' && c <= u8'Z') c += u8'a' - u8'A';
+        }
+        return name;
+    };
+    const auto preferred = lowercase(existing.extension().u8string());
+    const auto stem = number == 1 ? u8"1stdegree1" : u8"1stdegree2";
+    std::vector<fs::path> matches;
+    std::error_code error;
+    for (auto entry = fs::directory_iterator(existing.parent_path(), error);
+         !error && entry != fs::directory_iterator{}; entry.increment(error)) {
+        const auto& path = entry->path();
+        if (lowercase(path.stem().u8string()) != stem) continue;
+        const auto extension = lowercase(path.extension().u8string());
+        if ((extension == u8".cue" || extension == u8".iso") && entry->is_regular_file(error)) {
+            if (extension == preferred) matches.insert(matches.begin(), path);
+            else matches.push_back(path);
+        }
+    }
+    return matches;
+}
+
 DiscPaths DiscPaths::load(const fs::path& file)
 {
     DiscPaths paths;
@@ -46,7 +71,7 @@ void DiscPaths::save(const fs::path& file) const
             if (path.empty()) return;
             const auto bytes = path.u8string();
             if (bytes.find_first_of(u8"\r\n") != bytes.npos)
-                throw std::runtime_error("Cannot save a CUE path containing a newline");
+                throw std::runtime_error("Cannot save a disc path containing a newline");
             output << key << std::string(bytes.begin(), bytes.end()) << '\n';
         };
         write("disc1=", first);

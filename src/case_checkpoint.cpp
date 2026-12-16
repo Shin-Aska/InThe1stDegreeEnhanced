@@ -110,8 +110,8 @@ Case load(const fs::path& path)
         const auto number = id(input);
         if (!game_disc(number) || std::ranges::any_of(state.discs, [number](const auto& disc) { return disc.number == number; })) invalid();
         auto hash = digest(input);
-        const auto cue = quoted_text(input);
-        state.discs.push_back({number, std::move(hash), fs::path(std::u8string(cue.begin(), cue.end()))});
+        const auto location = quoted_text(input);
+        state.discs.push_back({number, std::move(hash), fs::path(std::u8string(location.begin(), location.end()))});
     }
 
     const auto view = word(input);
@@ -192,8 +192,8 @@ void save(const fs::path& path, const Case& state)
     output << format << ' ' << (state.play ? (state.play->legacy ? 3 : version) : 2)
            << "\nshared " << state.shared_digest << "\ndiscs " << state.discs.size() << '\n';
     for (const auto& disc : state.discs) {
-        const auto cue = disc.cue.u8string();
-        output << disc.number << ' ' << disc.asset_digest << ' ' << std::quoted(std::string(cue.begin(), cue.end())) << '\n';
+        const auto location = disc.path.u8string();
+        output << disc.number << ' ' << disc.asset_digest << ' ' << std::quoted(std::string(location.begin(), location.end())) << '\n';
     }
     if (const auto* office = std::get_if<OfficePosition>(&state.position)) {
         output << "office " << static_cast<unsigned>(office->shelf) << ' ' << office->collection << ' ' << office->document

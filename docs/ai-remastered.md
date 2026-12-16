@@ -15,7 +15,7 @@ Older `face_detail` and `denoise` preferences are ignored and disappear on the n
 | Printed or photographic evidence, handwriting and diagrams | Bounded interpolation that preserves the exact mean of each 2 × 2 output block |
 | Menu headings, dialogue choices, buttons, credits and keyed overlays | Contour smoothing from the original font and interface bitmaps, with the original spacing and control positions. Keyed overlays retain their opacity masks. |
 
-No replacement media, network connection, training cache, Python runtime or new data directory is required. The game still reads the two CUE sheets and their referenced disc images. The app's own window decorations, native file picker and diagnostic text in the standalone browser are outside the disc artwork path.
+No replacement media, network connection, training cache, Python runtime or new data directory is required. The game reads the original disc images directly in ISO or CUE/BIN format. The app's own window decorations, native file picker and diagnostic text in the standalone browser are outside the disc artwork path.
 
 ### Still photographs and protected artwork
 

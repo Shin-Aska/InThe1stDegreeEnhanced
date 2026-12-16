@@ -21,18 +21,32 @@ target_include_directories(test-story-player PRIVATE "${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(test-story-player PRIVATE cue_runtime)
 add_dependencies(test-story-player cue-play)
 add_test(NAME cue-play.view-settings COMMAND test-story-player --test-view "${CMAKE_BINARY_DIR}/settings-test")
-set_tests_properties(cue-play.view-settings PROPERTIES
+add_test(NAME cue-play.disc-formats COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_disc_formats.py"
+    $<TARGET_FILE:test-story-player>)
+set_tests_properties(cue-play.view-settings cue-play.disc-formats PROPERTIES
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software")
 
-set(DISC_INSPECT_CUE_DIR "" CACHE PATH "Directory containing the two original CUE sheets")
+set(DISC_INSPECT_CUE_DIR "" CACHE PATH "Directory containing both game discs (.cue or .iso)")
 if(NOT DISC_INSPECT_CUE_DIR)
     return()
 endif()
 
-set(disc1 "${DISC_INSPECT_CUE_DIR}/1STDEGREE1.cue")
-set(disc2 "${DISC_INSPECT_CUE_DIR}/1STDEGREE2.cue")
+# Resolve the pair once for the native and Python tests. Prefer the existing CUE fixtures when both exist.
+file(GLOB images LIST_DIRECTORIES false "${DISC_INSPECT_CUE_DIR}/*")
+foreach(image IN LISTS images)
+    get_filename_component(name "${image}" NAME)
+    string(TOLOWER "${name}" name)
+    if(name MATCHES "^1stdegree([12])[.](cue|iso)$")
+        if(CMAKE_MATCH_2 STREQUAL "cue" OR NOT DEFINED disc${CMAKE_MATCH_1})
+            set(disc${CMAKE_MATCH_1} "${image}")
+        endif()
+    endif()
+endforeach()
+if(NOT disc1 OR NOT disc2)
+    message(FATAL_ERROR "DISC_INSPECT_CUE_DIR needs 1STDEGREE1 and 1STDEGREE2 (.cue or .iso)")
+endif()
 add_test(NAME disc-inspect.original-discs COMMAND Python3::Interpreter "${disc_test}"
-    $<TARGET_FILE:disc-inspect> "${DISC_INSPECT_CUE_DIR}")
+    $<TARGET_FILE:disc-inspect> "${disc1}" "${disc2}")
 foreach(test disc_case movie_timing mohawk_interviews mohawk_scenes cue_midi)
     add_executable(test-${test} "test_${test}.cpp")
     target_link_libraries(test-${test} PRIVATE cue_runtime)
@@ -52,10 +66,9 @@ set_tests_properties(cue-play.story-player cue-play.disc-paths PROPERTIES
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software")
 
 set(player_test "${CMAKE_CURRENT_SOURCE_DIR}/test_cue_play.py")
-add_test(NAME cue-play.tape COMMAND Python3::Interpreter "${player_test}" $<TARGET_FILE:cue-play> "${DISC_INSPECT_CUE_DIR}")
-foreach(scenario office paired closing-news scene-edges)
+foreach(scenario tape office paired closing-news scene-edges)
     add_test(NAME cue-play.${scenario} COMMAND Python3::Interpreter "${player_test}"
-        $<TARGET_FILE:cue-play> "${DISC_INSPECT_CUE_DIR}" "${scenario}")
+        $<TARGET_FILE:cue-play> "${disc1}" "${disc2}" "${scenario}")
 endforeach()
 add_test(NAME cue-play.checkpoint COMMAND Python3::Interpreter "${player_test}"
-    $<TARGET_FILE:cue-play> "${DISC_INSPECT_CUE_DIR}" checkpoint $<TARGET_FILE:disc-inspect>)
+    $<TARGET_FILE:cue-play> "${disc1}" "${disc2}" checkpoint $<TARGET_FILE:disc-inspect>)

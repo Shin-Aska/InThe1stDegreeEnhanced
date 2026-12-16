@@ -23,7 +23,7 @@ void verify_save_replacement(const fs::path& directory)
     state.history.documents.insert(357);
     checkpoint::save(target, state);
     const auto office = checkpoint::load(target);
-    if (office.discs.size() != 1 || office.discs.front().cue != state.discs.front().cue ||
+    if (office.discs.size() != 1 || office.discs.front().path != state.discs.front().path ||
         std::get<checkpoint::OfficePosition>(office.position).document_y != 200 || !office.history.documents.contains(357)) {
         throw std::runtime_error("The office checkpoint did not round-trip");
     }
@@ -38,12 +38,13 @@ void verify_save_replacement(const fs::path& directory)
         throw std::runtime_error("Replacing a checkpoint lost the completed topic or altered an older staging directory");
     }
 
-    state.discs.push_back({2, std::string(64, 'c'), directory / "disc 2.cue"});
+    state.discs.push_back({2, std::string(64, 'c'), directory / "disc 2.iso"});
     state.trial_entered = true;
     state.position = checkpoint::InterviewPosition{2, 4500, 4502, std::nullopt, 2, true};
     checkpoint::save(target, state);
     const auto closing = checkpoint::load(target);
-    if (!closing.trial_entered || !std::get<checkpoint::InterviewPosition>(closing.position).closing) {
+    if (closing.discs.size() != 2 || closing.discs.back().path != state.discs.back().path ||
+        !closing.trial_entered || !std::get<checkpoint::InterviewPosition>(closing.position).closing) {
         throw std::runtime_error("The closing-arguments checkpoint did not round-trip");
     }
 
