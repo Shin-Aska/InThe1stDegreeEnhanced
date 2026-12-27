@@ -577,7 +577,7 @@ void SDLCALL selected_files(void* userdata, const char* const* files, int)
 }
 
 enum class Action { open_disc, new_case, save_case, resume_case, browse, browse_tapes, quit, play_pause, restart,
-                    office, interviews, courtroom, achievements, fullscreen, settings };
+                    office, interviews, courtroom, achievements, shortcuts, fullscreen, settings };
 
 struct Item { const char* title; const char* shortcut; Action action; };
 constexpr Item file_items[]{{"Open discs...", "Ctrl+O", Action::open_disc}, {"Browse movies", "M", Action::browse},
@@ -585,7 +585,8 @@ constexpr Item file_items[]{{"Open discs...", "Ctrl+O", Action::open_disc}, {"Br
     {"Load case...", "Ctrl+L", Action::resume_case}, {"New case", "Ctrl+N", Action::new_case}, {"Quit", "", Action::quit}};
 constexpr Item playback_items[]{{"Play / Pause", "Space", Action::play_pause}, {"Restart", "R", Action::restart}};
 constexpr Item view_items[]{{"Office", "F2", Action::office}, {"Interviews", "F3", Action::interviews},
-    {"Courtroom", "F4", Action::courtroom}, {"Achievements", "", Action::achievements}};
+    {"Courtroom", "F4", Action::courtroom}, {"Achievements", "", Action::achievements},
+    {"Keyboard shortcuts", "F1", Action::shortcuts}};
 
 struct Menu { const char* title; SDL_FRect tab; std::span<const Item> items; float dropdown_width = 228; };
 constexpr std::array menus{
@@ -3286,6 +3287,18 @@ private:
         hovered_tab_ = -1;
     }
 
+    std::string_view shortcut_tip() const
+    {
+        if (!story_visible()) return story_ ? "Press F2 to return to the case." : "Open Disc 1 to begin a case.";
+        if (title_) return "S plays the intro, L loads a case and Q quits.";
+        if (document_ready()) return "Scroll with Page Up, Page Down, Home or End.";
+        if (story_playing() && !story_->previewing) return "Click the picture to skip the current part.";
+        if (active_tape()) return "Press Esc to stop the recording.";
+        if (story_->game.phase == story::Phase::prediction) return "Click the speaker icon to preview a prediction.";
+        if (story_->game.active >= 0 && !story_->list) return "Click the speaker icon to preview a question.";
+        return "Save with a new name to keep both versions.";
+    }
+
     void edit_settings(disc::Image* first)
     {
         cue::SettingsDraft draft{settings_, !settings_.gpu.empty()};
@@ -3344,7 +3357,10 @@ private:
                 achievement_notice_.clear();
                 return;
             }
-            edit_settings(image);
+            if (command == Action::shortcuts) {
+                const auto response = cue::shortcuts_window(window_.get(), image, shortcut_tip(), [this] { render(); });
+                if (response == cue::DialogResult::quit) running_ = false;
+            } else edit_settings(image);
         } catch (...) {
             close_panel();
             throw;
@@ -3391,7 +3407,7 @@ private:
             selection_ = scroll_ = 0;
             break;
         case Action::quit: running_ = false; break;
-        case Action::settings: case Action::achievements: open_panel(command); break;
+        case Action::settings: case Action::achievements: case Action::shortcuts: open_panel(command); break;
         case Action::play_pause:
             if (scene_sequence_ || (interview_ && interview_->turn)) {
                 set_playing(!playing_);
@@ -3637,6 +3653,7 @@ private:
             switch_filter(cue::filter_choices[*filter]);
             return;
         }
+        if (event.key == SDLK_F1) { action(Action::shortcuts); return; }
         if (event.key == SDLK_F10) { action(Action::settings); return; }
         if ((event.mod & SDL_KMOD_CTRL) && event.key == SDLK_O) { action(Action::open_disc); return; }
         if ((event.mod & SDL_KMOD_CTRL) && event.key == SDLK_N) { action(Action::new_case); return; }

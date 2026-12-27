@@ -586,6 +586,96 @@ struct Dialog {
     }
 };
 
+struct Shortcuts {
+    static constexpr int height = 486;
+    static constexpr SDL_FRect close{436,441,138,40};
+    std::string_view tip;
+    int hover = -1;
+
+    void draw(Canvas& c) const
+    {
+        c.box({0,0,width,height},bar_black);
+        c.box({0,0,width,height},{157,82,23,255},true);
+        c.box({0,0,width,2},bar_amber);
+        c.heading("Keyboard shortcuts",18,8,true);
+        c.label("F1",574,15,bar_gold,40,true);
+        c.box({18,44,556,1},bar_rule);
+        c.box({296,54,1,374},bar_rule);
+
+        constexpr float left = 18, right = 314;
+        const auto group = [&](float x, float y, std::string_view name) {
+            c.heading(name,x,y,false,false,true);
+            return [&,x,y](std::string_view action, std::string_view keys) mutable {
+                c.label(action,x+2,y+34,bar_white);
+                c.label(keys,x+258,y+34,bar_gold,200,true);
+                y += 19;
+            };
+        };
+        auto navigation = group(left,52,"Navigation");
+        navigation("Move focus","Arrows / Tab");
+        navigation("Select","Enter");
+        navigation("Back or cancel","Esc");
+        navigation("Menus","Alt+F / Alt+P / Alt+V");
+
+        auto playback = group(right,52,"Playback");
+        playback("Pause or resume","Space");
+        playback("Restart","R");
+        playback("Skip current part","Esc / Enter");
+        playback("Skip whole sequence","S");
+
+        auto files = group(left,168,"Files");
+        files("Open discs","Ctrl+O");
+        files("New case","Ctrl+N");
+        files("Save case","Ctrl+S");
+        files("Load case","Ctrl+L");
+        files("Browse movies","M");
+        files("Browse tapes","Ctrl+T");
+
+        auto picture = group(right,168,"Picture");
+        for (const auto& choice : filter_choices) picture(choice.label,SDL_GetKeyName(choice.key));
+        picture("Settings","F10");
+        picture("Toggle fullscreen","F11");
+
+        auto office = group(left,322,"Office");
+        office("Office / Interviews","F2 / F3");
+        office("Witnesses","W or 1");
+        office("Tapes","T or 2");
+        office("Documents","D or 3");
+
+        auto trial = group(right,322,"Trial");
+        trial("Go to trial","G or F4");
+        trial("Finish witness or rest","C");
+        trial("Results at The End","Esc");
+        trial("New case at results","N");
+
+        c.box({18,438,556,1},bar_rule);
+        c.label(tip,20,454,bar_gold,400);
+        if (hover >= 0) c.box(close,bar_hover);
+        c.label("Esc",close.x+5,close.y+12,bar_amber);
+        c.heading("Close",close.x+48,close.y+6,false,hover>=0);
+    }
+
+    void displays_changed() {}
+    void wheel(SDL_FPoint, int) {}
+
+    std::optional<DialogResult> key(const SDL_KeyboardEvent& event)
+    {
+        if (event.repeat) return {};
+        const auto k = event.key;
+        if (k == SDLK_F1 || k == SDLK_ESCAPE || k == SDLK_RETURN || k == SDLK_KP_ENTER)
+            return DialogResult::cancel;
+        if (k == SDLK_TAB) hover = 0;
+        return {};
+    }
+
+    std::optional<DialogResult> point(SDL_FPoint mouse, bool click)
+    {
+        hover = SDL_PointInRectFloat(&mouse,&close) ? 0 : -1;
+        if (click && hover >= 0) return DialogResult::cancel;
+        return {};
+    }
+};
+
 DialogResult run_dialog(SDL_Window* parent, auto& dialog, disc::Image* first,
                         const std::function<void()>& paint_game)
 {
@@ -674,4 +764,10 @@ DialogResult settings_window(SDL_Window* parent, std::span<const GraphicsDevice>
     return run_dialog(parent, dialog, first, paint_game);
 }
 
+DialogResult shortcuts_window(SDL_Window* parent, disc::Image* first, std::string_view tip,
+                              const std::function<void()>& paint_game)
+{
+    Shortcuts guide{tip};
+    return run_dialog(parent, guide, first, paint_game);
+}
 } // namespace cue

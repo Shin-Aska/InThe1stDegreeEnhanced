@@ -51,4 +51,7 @@ DialogResult settings_window(SDL_Window* parent, std::span<const GraphicsDevice>
                              const VideoFilter* filter = nullptr, disc::Image* first = nullptr,
                              const std::function<void()>& paint_game = {});
 
+DialogResult shortcuts_window(SDL_Window* parent, disc::Image* first, std::string_view tip,
+                              const std::function<void()>& paint_game);
+
 } // namespace cue

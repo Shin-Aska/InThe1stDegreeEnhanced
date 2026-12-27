@@ -204,12 +204,23 @@ struct StoryDriver {
                        first.video_filter_.mode() == soft && first.video_filter_.ai_unavailable(),
                        "First launch should request Smart Upscale and fall back on the dummy driver");
             ui.require(!fs::exists(file), "Fallback changed the preference on disk");
-            ui.require(std::size(view_items) == 4 && view_items[0].action == Action::office &&
+            ui.require(std::size(view_items) == 5 && view_items[0].action == Action::office &&
                        view_items[1].action == Action::interviews && view_items[2].action == Action::courtroom &&
-                       view_items[3].action == Action::achievements,
+                       view_items[3].action == Action::achievements && view_items[4].action == Action::shortcuts,
                        "Missing View commands");
             ui.key(SDLK_V, SDL_KMOD_ALT);
             ui.key(SDLK_END);
+            ui.require(first.menu_ == 2 && first.menu_row_ == 4 &&
+                       first.menu_item(310, menu_height + menu_padding + 4.5f*menu_row_height) == 4,
+                       "View did not end at Keyboard shortcuts");
+            dialog_keys({SDLK_F5, SDLK_ESCAPE});
+            ui.key(SDLK_RETURN);
+            ui.require(!first.panel_pause_ && first.menu_ < 0 && !SDL_HasEvent(SDL_EVENT_KEY_DOWN) &&
+                       first.settings_.video == ai && !fs::exists(file),
+                       "Shortcut guide did not consume input without a disc");
+            ui.key(SDLK_V, SDL_KMOD_ALT);
+            ui.key(SDLK_END);
+            ui.key(SDLK_UP);
             ui.key(SDLK_RETURN);
             first.render();
             ui.require(first.achievement_panel_.has_value() && first.menu_ < 0 && !first.pending_,
@@ -1292,6 +1303,12 @@ struct StoryDriver {
                 "Achievement panel leaked input into the case");
         if (player.music_) require(!SDL_AudioStreamDevicePaused(player.music_->output.get()), "Office music stayed paused");
         pointer(SDL_EVENT_MOUSE_BUTTON_UP, 304, 20);
+        dialog_keys({SDLK_ESCAPE});
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 312, menu_height+menu_padding+4.5f*menu_row_height);
+        require(!player.panel_pause_ && player.menu_ < 0 && !SDL_HasEvent(SDL_EVENT_KEY_DOWN) &&
+                player.story_->game.commands == commands, "Clicking View / Keyboard shortcuts changed the case");
+        if (player.music_) require(!SDL_AudioStreamDevicePaused(player.music_->output.get()), "Guide left music paused");
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 304, 20);
         pointer(SDL_EVENT_MOUSE_BUTTON_UP, 57, 422);
         require(player.menu_ == -1 && !player.story_playing() && player.story_->game.commands == commands,
                 "Clicking outside a menu selected the witness underneath it");
@@ -1419,6 +1436,20 @@ struct StoryDriver {
         click(A::restart);
         click(A::play_pause);
         require(!player.playing_,"Pause failed after a restart");
+        const auto paused = player.playhead();
+        SDL_Event close{};
+        close.type = SDL_EVENT_MOUSE_BUTTON_UP;
+        close.button.windowID = SDL_GetWindowID(player.window_.get());
+        close.button.button = SDL_BUTTON_LEFT;
+        require(SDL_RenderCoordinatesToWindow(player.renderer_.get(),player.canvas_.x/2.f+206,489,
+                                              &close.button.x,&close.button.y) && SDL_PushEvent(&close),
+                "Could not click the guide's Close button");
+        dialog_keys({SDLK_ESCAPE}); // A missed click must fail the test without hanging the dialog.
+        key(SDLK_F1);
+        require(SDL_HasEvent(SDL_EVENT_KEY_DOWN) && !SDL_HasEvent(SDL_EVENT_MOUSE_BUTTON_UP) &&
+                !player.panel_pause_ && !player.playing_ && player.playhead()==paused,
+                "Close missed the resized shortcut guide or resumed the scene");
+        SDL_FlushEvent(SDL_EVENT_KEY_DOWN);
         click(A::play_pause);
         require(player.playing_,"Resume failed after a restart");
         click(A::skip);
@@ -1565,12 +1596,21 @@ struct StoryDriver {
         const auto paused = player.playhead();
         key(SDLK_V, SDL_KMOD_ALT);
         key(SDLK_END);
+        key(SDLK_UP);
         key(SDLK_RETURN);
         require(player.achievement_panel_.has_value(), "Keyboard View / Achievements");
         key(SDLK_ESCAPE);
         require(!player.playing_ && player.playhead() == paused, "Achievements resumed a paused scene");
+        dialog_keys({SDLK_SPACE, SDLK_S, SDLK_F1});
+        key(SDLK_F1);
+        require(!SDL_HasEvent(SDL_EVENT_KEY_DOWN) && !player.panel_pause_ && !player.playing_ &&
+                player.playhead() == paused && player.story_playing(), "Shortcut guide moved a paused scene");
         key(SDLK_SPACE);
         require(player.playing_, "Resume");
+        dialog_keys({SDLK_ESCAPE});
+        key(SDLK_F1);
+        require(!SDL_HasEvent(SDL_EVENT_KEY_DOWN) && !player.panel_pause_ && player.playing_ &&
+                player.story_playing(), "Closing the shortcut guide interrupted a running scene");
         player.action(Action::achievements);
         require(!player.playing_ && player.achievement_panel_, "Achievements did not pause playback");
         key(SDLK_ESCAPE);
