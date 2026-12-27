@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Package portable downloads
+
+on:
+  push:
+    branches: ['build/portable-*']
+    paths: ['packaging/portable/**', '.github/workflows/portable.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows:
+    name: Portable Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch the tested Windows player
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52035410653 --repo "$env:GITHUB_REPOSITORY" -n Windows-x64 -D inputs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $zip = Get-Item inputs/InThe1stDegreeEnhanced-2.0.0-Windows-x64.zip
+          if ((Get-FileHash $zip.FullName).Hash -ne '4b268daf0af6c558fc884b34c3b3d7c06578dfbda1278f4912e979366c4cc6c1') { throw 'Unexpected player archive' }
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath input
+      - name: Build and verify the single executable
+        run: |
+          $payload = (Get-ChildItem input -Filter InThe1stDegreeEnhanced.exe -Recurse).DirectoryName
+          python packaging/portable/windows/build.py "$payload" dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $portable = Get-Item dist/InThe1stDegreeEnhanced-2.0.0-Windows-x64.exe
+          if ($portable.VersionInfo.ProductVersion -ne '2.0.0') { throw 'Unexpected version' }
+          python packaging/portable/windows/test_portable.py $portable.FullName "$payload"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Portable-Windows-x64
+          path: dist/*.exe
+          if-no-files-found: error
+
+  rpm:
+    name: Linux RPM x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # GitHub requires push access to read draft release assets.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch the verified AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v2.0.0 -R "$GITHUB_REPOSITORY" -p 'InThe1stDegreeEnhanced-2.0.0-x86_64.AppImage'
+          echo '0e5afd5da2f7481887468a34e7e62640678a65a8f5d63eca0ae433b144786da6  InThe1stDegreeEnhanced-2.0.0-x86_64.AppImage' | sha256sum --check
+      - name: Build and smoke-test the RPM with the runner's tools
+        run: |
+          command -v rpmbuild rpm2cpio cpio
+          chmod +x ./*.AppImage
+          packaging/portable/build-rpm.sh ./*.AppImage dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Linux-RPM-x86_64
+          path: dist/*.rpm
+          if-no-files-found: error
+          compression-level: 0
