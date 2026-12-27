@@ -21,21 +21,50 @@ struct StoryDriver {
 
     // Optional hardware test. Run with the two discs and SDL_AUDIO_DRIVER=dummy
     // to measure the real player loop without playing sound through the speakers.
-    void benchmark(std::span<char*> movies)
+    void benchmark(std::span<char*> movies, bool scenes)
     {
+        if (scenes) {
+            check(SDL_SetWindowSize(player.window_.get(),1920,1080), "Cannot size benchmark window");
+            check(SDL_SyncWindow(player.window_.get()), "Cannot synchronize benchmark window");
+            SDL_PumpEvents();
+            int width = 0, height = 0;
+            check(SDL_GetRenderOutputSize(player.renderer_.get(), &width, &height), "No benchmark output");
+            std::cout << "Scene output " << width << "x" << height << std::endl;
+        }
         std::ofstream report(output / "remastered-playback.csv");
         require(bool(report), "Cannot write playback timing");
-        report << "movie,pts,work_ms,lateness_ms,audio_minus_video_ms,skipped,queued_ms,video_delay_ms,face_applied,preparation_ms\n";
+        report << "movie,pts,work_ms,lateness_ms,audio_minus_video_ms,skipped,queued_ms,video_delay_ms,face_applied,"
+                  "preparation_ms,small_portrait_applied,character_applied,redraw_applied,composited\n";
         const auto mode = player.video_filter_.mode();
         const bool smart = mode == cue::VideoMode::ai;
         require(player.video_filter_.neural() && !player.video_filter_.face_unavailable(), "GPU filter unavailable");
         std::cout << "SDL renderer " << SDL_GetRendererName(player.renderer_.get())
                   << ", audio driver " << SDL_GetCurrentAudioDriver() << std::endl;
         constexpr double byte_rate = cue::audio_rate * cue::audio_channels * sizeof(float);
-        for (const auto path : movies) {
+        for (const std::string_view item : movies) {
+            std::string path(item);
+            std::optional<mohawk::MovieAsset> composition;
+            if (scenes) {
+                // Use the real aperture and backdrop. Opening the QuickTime
+                // path by itself skips both for every non-tape movie.
+                require(item.size()>2 && item[1]=='/' && (item[0]=='1'||item[0]=='2'),
+                        "Expected disc/asset, for example 2/3505");
+                auto* disc = find_disc(player.media_, item[0]-'0');
+                require(disc!=nullptr, "Missing requested disc");
+                mohawk::Archive assets(disc->image.open_file(disc->assets));
+                const auto steps = mohawk::read_scene_sequence(assets.read("ASET",number<Uint16>(item.substr(2))));
+                const auto found = std::ranges::find_if(steps, [](const auto& step) {
+                    return step.movie && !step.movie->full_canvas && step.layers.size()==1 &&
+                           !step.layers.front().overlay && !step.layers.front().x && !step.layers.front().y;
+                });
+                require(found!=steps.end(), "No movie over a still in "+path);
+                composition = *found->movie;
+                path = "MOVIES"+std::string(item.substr(0,1))+"/"+composition->movie;
+            }
             const auto start = SDL_GetTicksNS();
-            player.open_movie(path);
+            player.open_movie(path,false,composition);
             require(player.texture_ && player.audio_, "Expected timed movie with sound");
+            require(!scenes || (player.background_ && player.movie_over_scene_), "Scene missing backdrop");
             const auto first_ready = SDL_GetTicksNS();
             std::size_t consumed = 0;
             std::size_t shown = 0;
@@ -43,7 +72,7 @@ struct StoryDriver {
             do {
                 if (shown) {
                     SDL_Event event;
-                    if (SDL_WaitEventTimeout(&event, 8))
+                    if (SDL_WaitEventTimeout(&event, player.event_wait_ms()))
                         while (SDL_PollEvent(&event)) {}
                 }
                 const auto prior_pts = player.shown_time_;
@@ -53,6 +82,8 @@ struct StoryDriver {
                 check(SDL_RenderPresent(player.renderer_.get()), "Could not present frame");
                 const auto after = SDL_GetTicksNS();
                 require(player.video_filter_.mode() == mode && !player.video_filter_.face_unavailable(), "GPU filter dropped out");
+                if (!smart && player.movie_kind_ == cue::MovieKind::travel)
+                    require(player.video_filter_.travel_applied(), "Travel movie used the fallback filter");
                 require(player.playhead() < player.movie_->duration()+3, "Audio stream did not drain");
                 if (player.test_presentations_ == consumed) {
                     require(shown > 0, "No frame at time zero");
@@ -70,7 +101,11 @@ struct StoryDriver {
                 report << path << ',' << pts << ',' << preparation_ms + (after-before)/1e6 << ','
                        << (player.playhead()-pts)*1000 << ',' << (sound-pts)*1000 << ','
                        << skipped << ',' << queued*1000/byte_rate << ',' << player.video_delay_*1000
-                       << ',' << player.video_filter_.face_applied() << ',' << preparation_ms << '\n';
+                       << ',' << player.video_filter_.face_applied() << ',' << preparation_ms
+                       << ',' << player.video_filter_.small_portrait_applied()
+                       << ',' << player.video_filter_.character_applied()
+                       << ',' << player.video_filter_.redraw_applied()
+                       << ',' << player.test_composited_ << '\n';
                 preparation_ms = 0;
                 consumed = player.test_presentations_;
                 ++shown;
@@ -81,16 +116,20 @@ struct StoryDriver {
                       << player.movie_audio_bytes_/byte_rate << " s" << std::endl;
             require(player.end_ && player.frames_.empty() && player.audio_finished(), "Premature playback end");
             const auto last = player.shown_time_;
-            player.action(Action::original);
+            player.change_mode(cue::VideoMode::original);
             require(player.texture_->w == player.original_frame_.width, "Original size lost");
-            player.action(smart ? Action::ai : Action::remastered);
+            player.change_mode(mode);
             require(player.shown_time_ == last && player.texture_->w == (smart ? 2 : 6)*player.original_frame_.width &&
                     !player.playing_, "Mode switch moved the paused movie");
             const bool face = player.video_filter_.face_applied();
-            player.action(smart ? Action::remastered : Action::ai);
+            const bool small = player.video_filter_.small_portrait_applied();
+            require(!smart || !small, "Smart Upscale ran a 6x portrait pass");
+            player.change_mode(smart ? cue::VideoMode::remastered : cue::VideoMode::ai);
             require(player.video_filter_.face_applied() == face && !player.video_filter_.face_unavailable() &&
                     player.shown_time_ == last && !player.playing_, "Mode switch changed the paused face match");
-            player.action(smart ? Action::ai : Action::remastered);
+            require(smart || !player.video_filter_.small_portrait_applied(), "6x portrait leaked into Smart Upscale");
+            player.change_mode(mode);
+            require(player.video_filter_.small_portrait_applied() == small, "Paused portrait processing changed");
         }
 
         const auto& cache = player.artwork_.stats();
@@ -767,6 +806,7 @@ struct StoryDriver {
 
     void check_street_scene()
     {
+        require(player.movie_kind_ == cue::MovieKind::travel, "Street movie missed the travel filter");
         // 140.MOV fades in from black. Frame 76 has a lit picture in all four corners.
         do {
             if (player.audio_) SDL_ClearAudioStream(player.audio_.get());
@@ -943,6 +983,7 @@ struct StoryDriver {
                 "Click on the picture skipped the witness appearance");
         finish();
         music(1108);
+        require(player.movie_kind_ == cue::MovieKind::standard, "Street filter leaked into Ruby's interview");
         inspect("ruby");
         click(A::topic, 2001);
         const auto* held = player.texture_.get();
@@ -1168,7 +1209,8 @@ int main(int argc, char** argv) try {
         return std::ranges::any_of(args, [flag](const char* arg) { return flag == arg; });
     };
     const bool smart = argc >= 6 && std::string_view(argv[3]) == "--benchmark-smart";
-    const bool benchmark = smart || (argc >= 6 && std::string_view(argv[3]) == "--benchmark-remastered");
+    const bool scenes = argc >= 6 && std::string_view(argv[3]) == "--benchmark-scenes";
+    const bool benchmark = scenes || smart || (argc >= 6 && std::string_view(argv[3]) == "--benchmark-remastered");
     Sdl init(benchmark || enabled("--audio"));
     const fs::path output(argv[2]);
     fs::create_directories(output);
@@ -1191,7 +1233,7 @@ int main(int argc, char** argv) try {
         launch.hidden = true;
         Player session(launch, {});
         session.open_discs(std::array{fs::path(argv[1]), fs::path(argv[4])}, OpenMode::preview);
-        StoryDriver{session, output, false}.benchmark(std::span{argv+5, std::size_t(argc-5)});
+        StoryDriver{session, output, false}.benchmark(std::span{argv+5, std::size_t(argc-5)},scenes);
         return 0;
     }
     launch.video = cue::VideoMode::original;

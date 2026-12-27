@@ -5,6 +5,7 @@
 #include "cue_movie.hpp"
 #include "disc_paths.hpp"
 #include "mohawk.hpp"
+#include "scene_composite.hpp"
 #include "sha256.hpp"
 #include "story_screen.hpp"
 #include "video_filter.hpp"
@@ -554,6 +555,7 @@ class Player {
 #ifdef IN1D_STORY_TEST
     friend struct StoryDriver;
     std::size_t test_presentations_ = 0;
+    bool test_composited_ = false;
 #endif
 public:
     Player(const Launch& launch, const fs::path& settings_file, const fs::path& disc_file = {})
@@ -755,6 +757,16 @@ private:
         scene_layers_.clear();
         clear_movie();
         movie_ = std::move(movie);
+        // A tape is an independent picture inside a television. Other
+        // matching apertures often include part of the surrounding room.
+        movie_over_scene_ = background_ && tape == source.tapes.end();
+        // Keep the same restoration path for paused and queued frames.
+        movie_kind_ = cue::movie_kind(lookup);
+        // A slow external disc can stall the renderer while the soundtrack
+        // continues. Preload short interviews as well as scenery before
+        // the clock starts. Movie::preload leaves clips over 8 MiB streaming.
+        if (!quiet && video_filter_.mode() == cue::VideoMode::remastered)
+            movie_->preload();
         movie_path_ = std::move(path);
         movie_composition_ = std::move(composition);
         browsing_ = false;
@@ -825,11 +837,24 @@ public:
         }
     }
 
+    // Keep polling input while a filtered frame is ready. If preparation
+    // can start now, spend this tick doing it instead of sleeping for 8 ms.
+    // A due frame gets the same treatment after a long GPU or display tick.
+    int event_wait_ms() const
+    {
+        if (!playing_) return 50;
+        if (!movie_ || !video_filter_.neural() || playing_question_prompt()) return 8;
+        if (frames_.empty()) return end_ ? 8 : 0;
+        const double until = frames_.front().seconds - (playhead() - video_delay_);
+        if (until <= 0. || (prepared_frame_.rgba.empty() && until <= preparation_window)) return 0;
+        return int(std::ceil(std::min(until, .008)*1000.));
+    }
+
     void run()
     {
         while (running_) {
             SDL_Event event;
-            if (SDL_WaitEventTimeout(&event, playing_ ? 8 : 50)) {
+            if (SDL_WaitEventTimeout(&event, event_wait_ms())) {
                 handle(event);
                 while (SDL_PollEvent(&event)) handle(event);
             }
@@ -1763,6 +1788,19 @@ private:
         }
     }
 
+    // The question cutaway and the idle witness use a separate still at
+    // the same placement as a movie. Do not expose a rectangle on pause.
+    SDL_Texture* story_texture(const SceneLayer& layer)
+    {
+        if (story_layers_.size()==2 && &layer==&story_layers_.back() &&
+            (!office_ || office_->shelf!=OfficeShelf::tapes)) {
+            const auto& room = story_layers_.front();
+            return artwork_.texture(layer.texture, &room.texture,
+                {layer.position.x-room.position.x, layer.position.y-room.position.y});
+        }
+        return artwork_.texture(layer.texture);
+    }
+
     void render_story()
     {
         using story::Phase;
@@ -1802,7 +1840,7 @@ private:
             for (const auto& layer : story_layers_) {
                 const auto& r = layer.position;
                 const SDL_FRect dest{float(r.x), 40.f + r.y, float(r.w), float(r.h)};
-                check(artwork_.draw(layer.texture, nullptr, dest), "Could not draw case artwork");
+                check(SDL_RenderTexture(renderer_.get(), story_texture(layer), nullptr, &dest), "Could not draw case artwork");
             }
             if (g.directed_acquittal) fill_rect({0, 360, 640, 160}, {0, 0, 0, 255});
         } else {
@@ -2747,6 +2785,9 @@ private:
     void clear_movie()
     {
         video_filter_.reset_history();
+        composite_.reset();
+        movie_over_scene_ = false;
+        movie_kind_ = cue::MovieKind::standard;
         movie_audio_bytes_ = 0;
         video_delay_ = 0;
 #ifdef IN1D_STORY_TEST
@@ -2804,7 +2845,32 @@ private:
     {
         // A filter change must also invalidate the next queued image.
         prepared_frame_.rgba.clear();
-        update_texture(video_filter_.apply(original_frame_));
+        const auto& image = filter_frame(original_frame_, false);
+        update_texture(image);
+        prepared_frame_.rgba.clear();
+    }
+
+    const cue::VideoFrame& filter_frame(const cue::VideoFrame& source, bool prepare)
+    {
+        const auto& image = video_filter_.apply(source, movie_kind_);
+        const bool composite = video_filter_.mode() == cue::VideoMode::remastered &&
+            movie_over_scene_ && background_ && scene_layers_.empty() &&
+            aperture_.w == source.width && aperture_.h == source.height;
+#ifdef IN1D_STORY_TEST
+        test_composited_ = false;
+#endif
+        if (!composite && !prepare) return image;
+        // This is the player's copy. Opacity must never enter neural history,
+        // the disc frame used on a mode switch, or the artwork cache.
+        prepared_frame_ = image;
+        if (composite) {
+            [[maybe_unused]] const bool applied = composite_.apply(background_.source(), aperture_.x, aperture_.y,
+                source, prepared_frame_, video_filter_.before_character());
+#ifdef IN1D_STORY_TEST
+            test_composited_ = applied;
+#endif
+        }
+        return prepared_frame_;
     }
 
     void update_texture(const cue::VideoFrame& frame)
@@ -2813,6 +2879,8 @@ private:
             texture_.reset(SDL_CreateTexture(renderer_.get(), SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, frame.width, frame.height));
             check(texture_ != nullptr, "Could not create the movie texture");
             check(SDL_SetTextureScaleMode(texture_.get(), SDL_SCALEMODE_LINEAR), "Could not configure movie scaling");
+            if (movie_over_scene_)
+                check(SDL_SetTextureBlendMode(texture_.get(), SDL_BLENDMODE_BLEND), "Could not blend the movie");
         }
         check(SDL_UpdateTexture(texture_.get(), nullptr, frame.rgba.data(), frame.width * 4), "Could not upload the movie frame");
         shown_time_ = frame.seconds;
@@ -2832,7 +2900,7 @@ private:
             if (background_) artwork_.texture(background_);
             for (const auto& layer : scene_layers_) artwork_.texture(layer.texture);
             if (!texture_ && !background_ && scene_layers_.empty())
-                for (const auto& layer : story_layers_) artwork_.texture(layer.texture);
+                for (const auto& layer : story_layers_) story_texture(layer);
         }
         paused_at_ = playhead();
         clock_ = SDL_GetTicksNS();
@@ -2899,6 +2967,8 @@ private:
         return std::max(0., now - video_delay_);
     }
 
+    static constexpr double preparation_window = .075;
+
     void present_frames(double now)
     {
         // At 15 fps a short delay can make two pictures due together.
@@ -2921,10 +2991,10 @@ private:
         if (newest) {
             upload(std::move(*newest));
         } else if (playing_ && !frames_.empty() && prepared_frame_.rgba.empty() &&
-                   video_filter_.neural() && frames_.front().seconds - now <= .075) {
+                   video_filter_.neural() && frames_.front().seconds - now <= preparation_window) {
             // Use an idle tick to filter at most one upcoming frame. Keep the
             // current texture and timestamp until that frame is actually due.
-            prepared_frame_ = video_filter_.apply(frames_.front());
+            filter_frame(frames_.front(), true);
         }
     }
 
@@ -2957,6 +3027,15 @@ private:
             }
             status_ = "Playback finished";
         }
+    }
+
+    void change_mode(cue::VideoMode mode)
+    {
+        if (mode == video_filter_.mode()) return;
+        video_delay_ = 0;
+        composite_.reset();
+        video_filter_.select(mode);
+        if (texture_) refresh_video();
     }
 
     void action(Action command)
@@ -3051,9 +3130,7 @@ private:
             // First shader compilation can take longer than a video frame.
             const bool resume = playing_ && (mode == cue::VideoMode::ai || mode == cue::VideoMode::remastered);
             if (resume) set_playing(false);
-            video_delay_ = 0;
-            video_filter_.select(mode);
-            if (texture_) refresh_video();
+            change_mode(mode);
             if (resume) set_playing(true);
             break;
         }
@@ -3738,6 +3815,8 @@ private:
     fs::path disc_file_;
     cue::DiscPaths disc_paths_;
     cue::VideoFilter video_filter_;
+    cue::SceneComposite composite_;
+    bool movie_over_scene_ = false;
     cue::ArtRenderer artwork_{renderer_.get(), video_filter_};
     cue::VideoFrame original_frame_, prepared_frame_;
     Texture texture_{nullptr, SDL_DestroyTexture};
@@ -3760,6 +3839,7 @@ private:
     std::optional<courtroom::Score> closing_;
     std::optional<TrialResult> verdict_;
     std::string movie_path_;
+    cue::MovieKind movie_kind_ = cue::MovieKind::standard;
     std::string status_;
     std::optional<Scene> scene_override_;
     std::optional<mohawk::MovieAsset> movie_composition_;
