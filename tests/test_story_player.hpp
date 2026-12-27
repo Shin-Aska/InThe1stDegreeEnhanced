@@ -174,6 +174,30 @@ struct StoryDriver {
                        first.video_filter_.mode() == soft && first.video_filter_.ai_unavailable(),
                        "First launch should request Smart Upscale and fall back on the dummy driver");
             ui.require(!fs::exists(file), "Fallback changed the preference on disk");
+            ui.key(SDLK_S, SDL_KMOD_CTRL);
+            ui.require(!first.pending_, "Save offered to write an empty case");
+            const auto prior = first.status_;
+            ui.key(SDLK_L, SDL_KMOD_CTRL);
+            ui.key(SDLK_O, SDL_KMOD_CTRL);
+            ui.pick(FileSelection::load_case, 0, {fs::path{}});
+            ui.require(!first.panel_pause_ && !first.pending_ && !fs::exists(file) && first.status_ == prior,
+                       "Cancelling Load changed the player");
+            ui.key(SDLK_L, SDL_KMOD_CTRL);
+            ui.pick(FileSelection::load_case, 0, {scratch.directory / "missing.in1d"});
+            ui.require(!first.panel_pause_ && !first.pending_ && first.status_ == "Could not open the case save",
+                       "Failed load left a picker open");
+            // An office checkpoint with only a trial disc cannot start a case.
+            const auto incomplete = scratch.directory / "incomplete.in1d";
+            checkpoint::Case state;
+            state.shared_digest = std::string(64, 'a');
+            state.discs.push_back({2, std::string(64, 'b'), "trial.iso"});
+            state.play.emplace();
+            checkpoint::save(incomplete, state);
+            ui.key(SDLK_L, SDL_KMOD_CTRL);
+            ui.pick(FileSelection::load_case, 0, {incomplete});
+            ui.require(!first.pending_ && !first.panel_pause_ && first.status_ == "The saved game needs Disc 1",
+                       "Incomplete case treated as a pending disc selection");
+            fs::remove(incomplete);
             ui.require(std::size(view_items) == 8 && view_items[6].action == Action::ai &&
                        view_items[7].action == Action::remastered && std::string_view(view_items[7].title) == "Neural Restoration",
                        "Unexpected View menu entries");
@@ -237,16 +261,16 @@ struct StoryDriver {
             throw std::runtime_error("Bad preferences did not recover the defaults");
     }
 
-    void pick(DiscSelection purpose, int disc, std::vector<fs::path> paths)
+    void pick(FileSelection purpose, int disc, std::vector<fs::path> paths)
     {
         require(player.pending_ && player.pending_->purpose == purpose && player.pending_->number == disc,
-                "Unexpected disc prompt");
+                "Unexpected file prompt");
         std::vector<std::u8string> names;
         for (const auto& path : paths) names.push_back(path.u8string());
         std::vector<const char*> files;
         for (const auto& name : names) files.push_back(reinterpret_cast<const char*>(name.c_str()));
         files.push_back(nullptr);
-        selected_disc(new std::shared_ptr<Selection>(player.pending_), files.data(), 0);
+        selected_files(new std::shared_ptr<Selection>(player.pending_), files.data(), 0);
         player.finish_selection();
     }
 
@@ -259,7 +283,7 @@ struct StoryDriver {
         const std::array paths{launch.disc, launch.additional_disc};
         game.open_discs(std::span{paths}.first(launch.additional_disc.empty() ? 1 : 2), OpenMode::preview);
         auto& selected = *game.media_.front();
-        ui.require(game.require_case_disc(selected, selected.number == 1 ? 2 : 1, DiscSelection::story_trial),
+        ui.require(game.require_case_disc(selected, selected.number == 1 ? 2 : 1, FileSelection::story_trial),
                    "Failed to pair game discs");
         game.remember_discs();
     }
@@ -287,14 +311,14 @@ struct StoryDriver {
             Player game(launch, {}, file);
             StoryDriver ui{game, directory, false};
             game.open_saved_discs();
-            ui.pick(DiscSelection::open_media, 0, {first});
-            ui.pick(DiscSelection::setup_other, 2, {first});
+            ui.pick(FileSelection::open_media, 0, {first});
+            ui.pick(FileSelection::setup_other, 2, {first});
             ui.require(!fs::exists(file) && game.media_.empty(), "Duplicate CUEs accepted");
-            ui.pick(DiscSelection::setup_other, 2, {second});
+            ui.pick(FileSelection::setup_other, 2, {second});
             ui.require(!game.pending_ && game.story_playing() && cue::DiscPaths::load(file) == cue::DiscPaths{first, second},
                        "Separate CUE locations were not saved");
             game.new_case();
-            game.save_case();
+            ui.key(SDLK_S, SDL_KMOD_CTRL);
             ui.require(checkpoint::load(launch.case_file).discs.size() == 1, "Office save requires both discs");
         }
         {
@@ -306,11 +330,12 @@ struct StoryDriver {
             game.story_choice(story::trial);
             ui.require(game.story_playing() && !game.pending_ && game.media_.size() == 2, "Trial did not auto-load Disc 2");
             ui.key(SDLK_S);
-            game.save_case();
+            ui.key(SDLK_S, SDL_KMOD_CTRL);
             ui.require(checkpoint::load(launch.case_file).discs.size() == 2, "Trial save missing its second disc");
         }
         const auto moved = second.parent_path() / "relocated.cue";
         fs::rename(second, moved);
+        check_case_files(directory, first, launch.case_file, moved);
         {
             Player game(launch, {}, file);
             StoryDriver ui{game, directory, false};
@@ -325,12 +350,12 @@ struct StoryDriver {
                        "Old two-disc office save required the trial disc");
             checkpoint::save(launch.case_file, trial);
             game.story_choice(story::trial);
-            ui.pick(DiscSelection::story_trial, 2, {});
+            ui.pick(FileSelection::story_trial, 2, {});
             ui.require(game.story_->game.phase == story::Phase::office && !game.pending_, "Cancel lost office state");
             game.story_choice(story::trial);
-            ui.pick(DiscSelection::story_trial, 2, {first});
+            ui.pick(FileSelection::story_trial, 2, {first});
             ui.require(cue::DiscPaths::load(file).second == second, "Rejected disc overwrote the last good path");
-            ui.pick(DiscSelection::story_trial, 2, {moved});
+            ui.pick(FileSelection::story_trial, 2, {moved});
             ui.require(game.story_playing() && cue::DiscPaths::load(file).second == moved, "Trial did not continue after repair");
         }
         {
@@ -345,9 +370,9 @@ struct StoryDriver {
             Player game(launch, {}, empty.directory / "save");
             StoryDriver ui{game, directory, false};
             game.resume_case();
-            ui.pick(DiscSelection::resume, 2, {first});
+            ui.pick(FileSelection::resume_disc, 2, {first});
             ui.require(!game.story_ && !fs::exists(game.disc_file_), "Mismatched replacement accepted");
-            ui.pick(DiscSelection::resume, 2, {moved});
+            ui.pick(FileSelection::resume_disc, 2, {moved});
             ui.require(!game.pending_ && game.story_ && game.story_->game.phase == story::Phase::prediction &&
                        cue::DiscPaths::load(game.disc_file_) == cue::DiscPaths{first, moved},
                        "Resume did not finish after replacing the missing trial disc");
@@ -358,7 +383,7 @@ struct StoryDriver {
             Player game(launch, {}, file);
             StoryDriver ui{game, directory, false};
             game.open_saved_discs();
-            ui.pick(DiscSelection::open_media, 1, {replacement});
+            ui.pick(FileSelection::open_media, 1, {replacement});
             ui.require(game.story_playing() && cue::DiscPaths::load(file) == cue::DiscPaths{replacement, moved},
                        "Repairing Disc 1 lost Disc 2");
         }
@@ -377,6 +402,88 @@ struct StoryDriver {
         fs::remove(replacement);
         fs::remove(second.parent_path());
         fs::remove(launch.case_file);
+    }
+
+    static void check_case_files(const fs::path& directory, const fs::path& first, const fs::path& trial,
+                                 const fs::path& moved)
+    {
+        const storage::SaveStage scratch(directory / "case-files");
+        const auto prefs = scratch.directory / "save";
+        const auto original = scratch.directory / "case.in1d";
+        const auto branch = scratch.directory / u8"Other cases" / u8"Report café 二.IN1D";
+        const auto recent = scratch.directory / "last-case.txt";
+        Launch launch;
+        launch.video = cue::VideoMode::original;
+        {
+            Player game(launch, prefs);
+            StoryDriver ui{game, directory, false};
+            game.open_discs(std::array{first});
+            ui.key(SDLK_S, SDL_KMOD_CTRL);
+            ui.key(SDLK_S); // Input cannot skip a scene while a picker is open.
+            ui.require(!game.playing_ && game.story_playing(), "Save did not hold playback");
+            ui.pick(FileSelection::save_case, 0, {});
+            ui.require(game.playing_ && !game.panel_pause_ && !fs::exists(original) && !fs::exists(recent),
+                       "Cancelling Save wrote a file or stalled the scene");
+            ui.key(SDLK_SPACE);
+            ui.key(SDLK_L, SDL_KMOD_CTRL);
+            ui.pick(FileSelection::load_case, 0, {});
+            ui.require(!game.playing_, "Cancelling Load started paused playback");
+            ui.key(SDLK_S);
+            ui.require(game.title_, "Missing title after skipping startup");
+            ui.key(SDLK_L);
+            ui.pick(FileSelection::load_case, 0, {});
+            ui.click(A::resume);
+            ui.pick(FileSelection::load_case, 0, {});
+            ui.require(game.title_ && !game.panel_pause_, "Cancelling Load left the title");
+
+            ui.key(SDLK_N, SDL_KMOD_CTRL);
+            ui.key(SDLK_S, SDL_KMOD_CTRL);
+            ui.pick(FileSelection::save_case, 0, {scratch.directory / "case"});
+            ui.require(fs::is_regular_file(original) && game.case_save_path() == original, "Missing default extension");
+            ui.click(A::documents);
+            ui.click(A::document);
+            ui.pointer(SDL_EVENT_MOUSE_BUTTON_UP, 42, 20);
+            ui.pointer(SDL_EVENT_MOUSE_BUTTON_UP, 63, menu_height+menu_padding+3.5f*menu_row_height);
+            ui.pick(FileSelection::save_case, 0, {branch});
+            ui.require(game.case_save_path() == branch && checkpoint::load(branch).history.documents.size() == 1 &&
+                       checkpoint::load(original).history.documents.empty(), "Saving a second case changed the first");
+            ui.key(SDLK_S, SDL_KMOD_CTRL);
+            ui.pick(FileSelection::save_case, 0, {branch / "blocked.in1d"});
+            ui.require(game.case_save_path() == branch && !game.pending_ && !game.panel_pause_ && game.office_->document,
+                       "Failed save changed the last path or lost the report");
+        }
+        {
+            Player game(launch, prefs);
+            StoryDriver ui{game, directory, false};
+            ui.require(game.case_save_path() == branch, "Last successful save was lost on restart");
+            game.resume_case();
+            ui.require(game.office_ && game.office_->document, "Startup resume missed the selected report");
+            ui.key(SDLK_L, SDL_KMOD_CTRL);
+            ui.pick(FileSelection::load_case, 0, {recent});
+            ui.require(game.office_->document && game.case_save_path() == branch && !game.pending_,
+                       "Invalid case replaced the live game or reopened a disc picker");
+            ui.pointer(SDL_EVENT_MOUSE_BUTTON_UP, 42, 20);
+            ui.pointer(SDL_EVENT_MOUSE_BUTTON_UP, 63, menu_height+menu_padding+4.5f*menu_row_height);
+            ui.pick(FileSelection::load_case, 0, {original});
+            ui.require(!game.office_->document && game.history_.documents.empty() && last_case(prefs) == original,
+                       "File menu did not load the earlier case");
+            ui.key(SDLK_L, SDL_KMOD_CTRL);
+            ui.pick(FileSelection::load_case, 0, {trial});
+            ui.pick(FileSelection::resume_disc, 2, {});
+            ui.require(!game.panel_pause_ && game.story_->game.phase == story::Phase::office && last_case(prefs) == original,
+                       "Cancelling the disc prompt lost the open case");
+            ui.key(SDLK_L, SDL_KMOD_CTRL);
+            ui.pick(FileSelection::load_case, 0, {trial});
+            ui.pick(FileSelection::resume_disc, 2, {first});
+            ui.require(game.panel_pause_ && last_case(prefs) == original, "Wrong disc committed the selected case");
+            ui.pick(FileSelection::resume_disc, 2, {moved});
+            ui.require(!game.pending_ && !game.panel_pause_ && game.story_->game.phase == story::Phase::prediction &&
+                       last_case(prefs) == trial, "Disc replacement forgot the selected case");
+        }
+        fs::remove(branch);
+        fs::remove(branch.parent_path());
+        fs::remove(original);
+        fs::remove(recent);
     }
 
     // Optional native-driver audit. Render both ways at the same playhead.

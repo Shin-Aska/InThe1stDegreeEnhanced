@@ -5,6 +5,7 @@
 #include "cue_movie.hpp"
 #include "disc_paths.hpp"
 #include "mohawk.hpp"
+#include "save_stage.hpp"
 #include "scene_composite.hpp"
 #include "sha256.hpp"
 #include "story_screen.hpp"
@@ -23,6 +24,7 @@
 #include <charconv>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -223,6 +225,34 @@ fs::path user_file(const char* filename)
     return path_from_utf8(folder.get()) / filename;
 }
 
+fs::path last_case(const fs::path& settings_file)
+{
+    if (settings_file.empty()) return {};
+    const auto folder = settings_file.parent_path();
+    std::ifstream input(folder / "last-case.txt", std::ios::binary);
+    std::string line;
+    if (std::getline(input, line) && line.find('\0') == line.npos) {
+        try {
+            const auto path = path_from_utf8(line);
+            if (path.is_absolute() && path.has_filename()) return path;
+        } catch (const std::system_error&) {
+            // A damaged preference should not hide the original save.
+        }
+    }
+    return folder / "case.in1d";
+}
+
+fs::path new_case_name()
+{
+    SDL_Time now;
+    SDL_DateTime local;
+    if (!SDL_GetCurrentTime(&now) || !SDL_TimeToDateTime(now, &local, true)) return "Case.in1d";
+    char name[64];
+    SDL_snprintf(name, sizeof name, "Case %04d-%02d-%02d %02d-%02d-%02d.in1d",
+                 local.year, local.month, local.day, local.hour, local.minute, local.second);
+    return name;
+}
+
 struct Sdl {
     explicit Sdl(bool audio)
     {
@@ -266,8 +296,8 @@ void usage(std::ostream& out)
 {
     out << "Usage: InThe1stDegreeEnhanced [disc.cue|disc.iso [path/to/movie.mov]] [options]\n"
            "  --with-disc <disc.cue|disc.iso>  Open the other game disc (also --with-cue)\n"
-           "  --resume                       Resume the saved case\n"
-           "  --case-file <save>             Use this path for Save and Resume Case\n"
+           "  --resume                       Load the last case or the specified --case-file\n"
+           "  --case-file <save>             Save and load this file without file dialogs\n"
            "  --soundfont <bank.sf2>         Override the bundled General MIDI bank\n"
            "  --video <original|soft|ai|remastered>  Visual mode for this session\n"
            "                                 ai = Smart Upscale, remastered = Neural Restoration\n"
@@ -501,25 +531,30 @@ void append_catalog(const DiscMedia& disc, std::vector<std::string>& movies, std
 }
 
 enum class OpenMode { play, setup, remembered, preview };
-enum class DiscSelection { open_media, setup_other, resume, start_trial, submit_trial, story_trial };
+enum class FileSelection { open_media, setup_other, resume_disc, start_trial, submit_trial, story_trial, save_case, load_case };
 
 struct Selection {
     std::atomic<bool> ready = false;
     std::vector<fs::path> paths;
     std::string error;
-    DiscSelection purpose = DiscSelection::open_media;
+    FileSelection purpose = FileSelection::open_media;
     std::uint16_t number = 0;
     cue::DiscPaths choices;
+    fs::path case_path; // Keep the selected save through any replacement disc prompts.
 };
 
-void SDLCALL selected_disc(void* userdata, const char* const* files, int)
+void SDLCALL selected_files(void* userdata, const char* const* files, int)
 {
     const std::unique_ptr<std::shared_ptr<Selection>> owner(static_cast<std::shared_ptr<Selection>*>(userdata));
     auto& result = **owner;
     try {
-        if (!files) result.error = SDL_GetError();
-        else {
-            for (; *files; ++files) result.paths.push_back(path_from_utf8(*files));
+        if (!files) {
+            result.error = SDL_GetError();
+            if (result.error.empty()) result.error = "Could not open the file dialog";
+        } else {
+            // Some dialog backends report cancellation as one empty filename.
+            for (; *files; ++files)
+                if (**files) result.paths.push_back(path_from_utf8(*files));
         }
     } catch (...) {
         // A file dialog callback must return to SDL even if the selection cannot be stored.
@@ -533,8 +568,8 @@ enum class Action { open_disc, new_case, save_case, resume_case, browse, browse_
 
 struct Item { const char* title; const char* shortcut; Action action; };
 constexpr Item file_items[]{{"Open discs...", "Ctrl+O", Action::open_disc}, {"Browse movies", "M", Action::browse},
-    {"Browse tapes", "Ctrl+T", Action::browse_tapes}, {"Save case", "Ctrl+S", Action::save_case},
-    {"Resume case", "Ctrl+L", Action::resume_case}, {"New case", "Ctrl+N", Action::new_case}, {"Quit", "", Action::quit}};
+    {"Browse tapes", "Ctrl+T", Action::browse_tapes}, {"Save case...", "Ctrl+S", Action::save_case},
+    {"Load case...", "Ctrl+L", Action::resume_case}, {"New case", "Ctrl+N", Action::new_case}, {"Quit", "", Action::quit}};
 constexpr Item playback_items[]{{"Play / Pause", "Space", Action::play_pause}, {"Restart", "R", Action::restart}};
 constexpr Item view_items[]{{"Office", "F2", Action::office}, {"Interviews", "F3", Action::interviews},
     {"Courtroom", "F4", Action::courtroom}, {"Fullscreen", "F11", Action::fullscreen},
@@ -567,7 +602,8 @@ public:
           renderer_(window_ ? SDL_CreateRenderer(window_.get(), launch.snapshot.empty() ? nullptr : "software") : nullptr, SDL_DestroyRenderer),
           settings_file_(settings_file), settings_(cue::ViewSettings::load(settings_file)),
           disc_file_(disc_file), disc_paths_(cue::DiscPaths::load(disc_file)),
-          scene_override_(launch.scene), case_file_(launch.case_file), soundfont_(launch.soundfont),
+          scene_override_(launch.scene), case_file_(launch.case_file),
+          last_case_(case_file_.empty() ? last_case(settings_file) : fs::path{}), soundfont_(launch.soundfont),
           raw_(launch.raw), snapshot_mode_(!launch.snapshot.empty())
     {
         check(window_ && renderer_, "Could not create the player window");
@@ -605,7 +641,7 @@ public:
             }
         }
         if (!disc_paths_.first.empty()) status_ = "Saved Disc 1 unavailable. Locate its CUE sheet or ISO image to continue.";
-        choose_disc(DiscSelection::open_media, disc_paths_.first.empty() ? 0 : 1);
+        choose_disc(FileSelection::open_media, disc_paths_.first.empty() ? 0 : 1);
     }
 
     void open_discs(std::span<const fs::path> paths, OpenMode mode = OpenMode::play)
@@ -624,7 +660,7 @@ public:
                 // Keep the current case intact until the user finishes the second picker.
                 cue::DiscPaths choices;
                 (selected.number == 1 ? choices.first : choices.second) = selected.source;
-                choose_disc(DiscSelection::setup_other, selected.number == 1 ? 2 : 1, choices);
+                choose_disc(FileSelection::setup_other, selected.number == 1 ? 2 : 1, choices);
                 return;
             }
         }
@@ -657,6 +693,7 @@ private:
         std::vector<std::string> movies;
         std::vector<std::string> tapes;
         for (const auto& disc : media) append_catalog(*disc, movies, tapes);
+        panel_pause_.reset(); // A successful load replaces the paused scene and its audio.
         clear_movie();
         stop_scene_music();
         artwork_.clear();
@@ -860,10 +897,12 @@ public:
             }
             finish_selection();
             try {
-                if (office_ && office_->scroll_press) poll_document(SDL_GetTicks());
-                if (title_ && story_visible() && menu_ < 0) poll_title(SDL_GetTicks());
-                if (playing_) playback();
-                else if (story_visible() && !story_playing() && !movie_ && music_) queue_scene_music();
+                if (!panel_pause_) {
+                    if (office_ && office_->scroll_press) poll_document(SDL_GetTicks());
+                    if (title_ && story_visible() && menu_ < 0) poll_title(SDL_GetTicks());
+                    if (playing_) playback();
+                    else if (story_visible() && !story_playing() && !movie_ && music_) queue_scene_music();
+                }
             } catch (const std::exception& error) {
                 if (story_playing()) cancel_story_reel();
                 else if (showing_asset_preview()) close_asset_preview();
@@ -879,11 +918,27 @@ public:
         }
     }
 
-    void resume_case(const cue::DiscPaths& choices = {})
+    void resume_case()
     {
-        auto state = checkpoint::load(case_save_path());
+        load_case(case_save_path());
+    }
+
+private:
+    void load_case(const fs::path& path, const cue::DiscPaths& choices = {})
+    {
+        auto state = checkpoint::load(path);
         auto discs = reopen_case_discs(state, choices);
-        if (discs.empty()) return; // Waiting for a replacement disc.
+        if (pending_) {
+            pending_->case_path = path;
+            return;
+        }
+        if (discs.empty()) throw std::runtime_error("The saved game needs Disc 1");
+        restore_case(std::move(state), std::move(discs));
+        remember_case(path);
+    }
+
+    void restore_case(checkpoint::Case state, DiscSet discs)
+    {
         auto* office_disc = find_disc(discs, 1);
         std::optional<OfficeDesk> office;
         if (office_disc) office.emplace(read_office(*office_disc));
@@ -979,18 +1034,36 @@ public:
         remember_discs();
     }
 
-private:
     fs::path case_save_path() const
     {
         if (!case_file_.empty()) return case_file_;
-        const auto file = user_file("case.in1d");
-        check(!file.empty(), "Could not locate the case save folder");
-        return file;
+        if (last_case_.empty()) throw std::runtime_error("Could not locate the last saved case");
+        return last_case_;
     }
 
-    void save_case()
+    void remember_case(const fs::path& path)
     {
-        if (!office_ && !interview_ && !verdict_) throw std::runtime_error("Open the office or courtroom before saving a case");
+        if (!case_file_.empty() || snapshot_mode_ || last_case_ == path) return;
+        last_case_ = path;
+        if (settings_file_.empty()) return;
+        try {
+            const auto file = settings_file_.parent_path() / "last-case.txt";
+            const auto name = path.u8string();
+            if (name.find_first_of(u8"\r\n") != name.npos) return;
+            const storage::SaveStage stage(file);
+            const auto temporary = stage.directory / "save";
+            std::ofstream output(temporary, std::ios::binary);
+            output << std::string(name.begin(), name.end()) << '\n';
+            output.close();
+            if (!output) throw std::runtime_error("Could not write the last case path");
+            fs::rename(temporary, file);
+        } catch (const std::exception& error) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Could not remember the last case: %s", error.what());
+        }
+    }
+
+    void save_case(const fs::path& path)
+    {
         checkpoint::Case state;
         for (const auto& disc : media_) {
             if (!disc->number) throw std::runtime_error("This disc has no case data");
@@ -1003,6 +1076,7 @@ private:
             state.discs.push_back({disc->number, disc->archive_digest(disc->assets), disc->source});
         }
 
+        state.trial_entered = trial_entered_;
         if (story_) {
             const auto& desk = *office_;
             const auto collection = desk.collection ? desk.collections().at(*desk.collection).id : std::uint16_t{0};
@@ -1013,12 +1087,7 @@ private:
             bool list = story_->list;
             if (story_->next) next_story_controls(selected, topic, list);
             state.play = checkpoint::DiscPlay{selected.commands, topic, list};
-            state.history = history_;
             state.trial_entered = selected.in_court();
-            checkpoint::save(case_save_path(), state);
-            status_ = "Case saved";
-            std::clog << "Disc case saved | " << state.play->commands.size() << " actions\n";
-            return;
         } else if (verdict_) {
             state.position = verdict_->position;
         } else if (interview_) {
@@ -1040,11 +1109,12 @@ private:
                 static_cast<std::uint16_t>(std::lround(office_->document_y)), selected};
         }
         state.history = history_;
-        state.trial_entered = trial_entered_;
-        checkpoint::save(case_save_path(), state);
+        checkpoint::save(path, state);
+        remember_case(path);
         status_ = "Case saved";
-        std::clog << "Case saved | " << state.history.answers.size() << " completed answers | " << state.history.documents.size()
-                  << " documents | " << state.history.recordings.size() << " recordings\n";
+        if (state.play) std::clog << "Disc case saved | " << state.play->commands.size() << " actions\n";
+        else std::clog << "Case saved | " << state.history.answers.size() << " completed answers | " << state.history.documents.size()
+                       << " documents | " << state.history.recordings.size() << " recordings\n";
     }
 
     DiscSet reopen_case_discs(const checkpoint::Case& state, const cue::DiscPaths& choices)
@@ -1080,7 +1150,7 @@ private:
             }
             if (snapshot_mode_)
                 throw std::runtime_error("Disc " + std::to_string(stored.number) + " does not match the case save");
-            choose_disc(DiscSelection::resume, stored.number, choices, !picked.empty());
+            choose_disc(FileSelection::resume_disc, stored.number, choices, !picked.empty());
             return {};
         }
         for (const auto& current : media_) {
@@ -1547,7 +1617,7 @@ private:
     {
         if (command == story::trial) {
             auto& first = *find_disc(media_, 1);
-            if (!require_case_disc(first, 2, DiscSelection::story_trial)) return;
+            if (!require_case_disc(first, 2, FileSelection::story_trial)) return;
             set_office_shelf(OfficeShelf::witnesses);
         }
         auto next = story_->game;
@@ -1670,7 +1740,7 @@ private:
             break;
         }
         case A::new_case: action(Action::new_case); break;
-        case A::resume: resume_case(); break;
+        case A::resume: action(Action::resume_case); break;
         case A::quit: action(Action::quit); break;
         }
     }
@@ -1744,7 +1814,7 @@ private:
             return;
         }
         if (title_ && key == SDLK_S) { story_button({{}, A::intro, 0}); return; }
-        if (title_ && key == SDLK_L) { resume_case(); return; }
+        if (title_ && key == SDLK_L) { action(Action::resume_case); return; }
         if (title_ && key == SDLK_Q) { action(Action::quit); return; }
         if (key == SDLK_ESCAPE) {
             if (screen.confirm) story_button({{}, A::cancel, 0});
@@ -2071,7 +2141,7 @@ private:
         std::clog << "Disc " << number << " attached to the current case\n";
     }
 
-    DiscMedia* require_case_disc(DiscMedia& existing, std::uint16_t number, DiscSelection purpose)
+    DiscMedia* require_case_disc(DiscMedia& existing, std::uint16_t number, FileSelection purpose)
     {
         if (auto* disc = find_disc(media_, number)) return disc;
         if (auto other = locate_other_disc(existing)) {
@@ -2087,7 +2157,7 @@ private:
     {
         auto* first = find_disc(media_, 1);
         if (!first) throw std::runtime_error("Open Disc 1 to start the trial");
-        auto* second = require_case_disc(*first, 2, DiscSelection::start_trial);
+        auto* second = require_case_disc(*first, 2, FileSelection::start_trial);
         if (!second) return;
         if (trial_entered_) {
             show_interviews(mohawk::InterviewLocation::courtroom);
@@ -2146,7 +2216,7 @@ private:
     {
         if (!closing_ || !closing_->can_submit()) return;
         auto& second = *find_disc(media_, 2);
-        auto* first = require_case_disc(second, 1, DiscSelection::submit_trial);
+        auto* first = require_case_disc(second, 1, FileSelection::submit_trial);
         if (!first) return;
         const auto position = select_verdict(*first, *closing_);
         auto sequence = read_verdict_sequence(*first, position);
@@ -2705,37 +2775,83 @@ private:
         std::cerr << "cue-play: " << status_ << '\n';
     }
 
-    void choose_disc(DiscSelection purpose = DiscSelection::open_media, std::uint16_t number = 0,
+    void show_picker(std::shared_ptr<Selection> selection, const std::string& title,
+                     std::span<SDL_DialogFileFilter> filters, const fs::path& location = {})
+    {
+#ifndef IN1D_STORY_TEST
+        const auto initial = location.u8string();
+        const auto type = selection->purpose == FileSelection::save_case ? SDL_FILEDIALOG_SAVEFILE : SDL_FILEDIALOG_OPENFILE;
+        const auto props = SDL_CreateProperties();
+        if (!props || !SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, window_.get()) ||
+            !SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, filters.data()) ||
+            !SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, filters.size()) ||
+            !SDL_SetBooleanProperty(props, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, selection->purpose == FileSelection::open_media) ||
+            (!initial.empty() && !SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING,
+                                                        reinterpret_cast<const char*>(initial.c_str()))) ||
+            !SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str())) {
+            if (props) SDL_DestroyProperties(props);
+            check(false, "Could not prepare the file picker");
+        }
+        SDL_ShowFileDialogWithProperties(type, selected_files, new std::shared_ptr<Selection>(selection), props);
+        SDL_DestroyProperties(props);
+#endif
+        pending_ = std::move(selection);
+    }
+
+    void choose_disc(FileSelection purpose = FileSelection::open_media, std::uint16_t number = 0,
                      const cue::DiscPaths& choices = {}, bool retry = false)
     {
         if (pending_) return;
-        pending_ = std::make_shared<Selection>();
-        pending_->purpose = purpose;
-        pending_->number = number;
-        pending_->choices = choices;
-#ifndef IN1D_STORY_TEST
-        const bool many = purpose == DiscSelection::open_media;
+        auto selection = std::make_shared<Selection>();
+        selection->purpose = purpose;
+        selection->number = number;
+        selection->choices = choices;
         std::string title = retry ? "Invalid selection. " : "";
-        if (many) title += number ? "Locate Disc 1 or both game discs" : "Choose one or both game discs";
-        else {
+        if (purpose == FileSelection::open_media) {
+            title += number ? "Locate Disc 1 or both game discs" : "Choose one or both game discs";
+        } else {
             title += "Locate Disc " + std::to_string(number);
-            if (purpose == DiscSelection::setup_other && number == 2) title += " (Cancel to play Disc 1 for now)";
+            if (purpose == FileSelection::setup_other && number == 2) title += " (Cancel to play Disc 1 for now)";
         }
-        static SDL_DialogFileFilter filter{"CUE sheets and ISO images", "cue;iso;CUE;ISO"};
-        const auto props = SDL_CreateProperties();
-        if (!props || !SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, window_.get()) ||
-            !SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, &filter) ||
-            !SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 1) ||
-            !SDL_SetBooleanProperty(props, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, many) ||
-            !SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str())) {
-            if (props) SDL_DestroyProperties(props);
-            pending_.reset();
-            check(false, "Could not prepare the disc picker");
+        static SDL_DialogFileFilter filters[]{{"CUE sheets and ISO images", "cue;iso;CUE;ISO"}};
+        show_picker(std::move(selection), title, filters);
+    }
+
+    void choose_case(bool save)
+    {
+        auto selection = std::make_shared<Selection>();
+        selection->purpose = save ? FileSelection::save_case : FileSelection::load_case;
+        static SDL_DialogFileFilter filters[]{{"In the 1st Degree cases", "in1d;IN1D"}, {"All files", "*"}};
+        std::error_code error;
+        auto folder = last_case_.parent_path();
+        if (!fs::is_directory(folder, error)) folder = settings_file_.parent_path();
+        fs::path location = folder / "";
+        if (save) location = folder / new_case_name();
+        else if (fs::is_regular_file(last_case_, error)) location = last_case_;
+        show_picker(std::move(selection), save ? "Save case" : "Load case",
+                    std::span{filters}.first(save ? 1 : 2), location);
+    }
+
+    void save_selected_case(fs::path path)
+    {
+        const auto suffix = path.extension().u8string();
+        if (SDL_strcasecmp(reinterpret_cast<const char*>(suffix.c_str()), ".in1d") != 0) {
+            path += ".in1d";
+            // The native overwrite prompt only covers the name it returned.
+            if (fs::exists(path)) {
+                const auto name = path.filename().u8string();
+                const auto message = std::string(name.begin(), name.end()) + " already exists. Replace this case?";
+                const SDL_MessageBoxButtonData buttons[]{
+                    {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Cancel"},
+                    {0, 1, "Replace"}};
+                const SDL_MessageBoxData dialog{SDL_MESSAGEBOX_WARNING, window_.get(), "Replace case?",
+                                                message.c_str(), 2, buttons, nullptr};
+                int button = 0;
+                check(SDL_ShowMessageBox(&dialog, &button), "Could not confirm replacing the case");
+                if (button != 1) return;
+            }
         }
-        SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, selected_disc,
-            new std::shared_ptr<Selection>(pending_), props);
-        SDL_DestroyProperties(props);
-#endif
+        save_case(path);
     }
 
     void finish_selection()
@@ -2745,30 +2861,35 @@ private:
         const bool cancelled = selection->paths.empty();
         try {
             if (!selection->error.empty()) throw std::runtime_error(selection->error);
-            if (selection->purpose == DiscSelection::setup_other) {
+            if (selection->purpose == FileSelection::setup_other) {
                 const auto& first_pick = selection->number == 2 ? selection->choices.first : selection->choices.second;
                 selection->paths.push_back(first_pick);
                 open_discs(selection->paths);
             } else if (cancelled) {
+                if (panel_pause_) close_panel();
                 return;
-            } else if (selection->purpose == DiscSelection::open_media) {
+            } else if (selection->purpose == FileSelection::save_case) {
+                save_selected_case(selection->paths.front());
+            } else if (selection->purpose == FileSelection::load_case) {
+                load_case(selection->paths.front());
+            } else if (selection->purpose == FileSelection::open_media) {
                 open_discs(selection->paths, OpenMode::setup);
-            } else if (selection->purpose == DiscSelection::resume) {
+            } else if (selection->purpose == FileSelection::resume_disc) {
                 auto& choices = selection->choices;
                 (selection->number == 1 ? choices.first : choices.second) = selection->paths.front();
-                resume_case(choices);
-            } else if (selection->purpose == DiscSelection::story_trial && story_ && !story_playing() &&
+                load_case(selection->case_path, choices);
+            } else if (selection->purpose == FileSelection::story_trial && story_ && !story_playing() &&
                        story_->game.phase == story::Phase::office) {
                 auto* first = find_disc(media_, 1);
                 if (!first) throw std::runtime_error("Open Disc 1 to begin");
                 if (!find_disc(media_, 2)) attach_case_disc(matching_disc(*first, selection->paths.front()));
                 story_choice(story::trial);
-            } else if (selection->purpose == DiscSelection::start_trial && office_open_ && !interview_ && !showing_trial_opening()) {
+            } else if (selection->purpose == FileSelection::start_trial && office_open_ && !interview_ && !showing_trial_opening()) {
                 auto* first = find_disc(media_, 1);
                 if (!first) throw std::runtime_error("Open Disc 1 to start the trial");
                 if (!find_disc(media_, 2)) attach_case_disc(matching_disc(*first, selection->paths.front()));
                 start_trial_opening();
-            } else if (selection->purpose == DiscSelection::submit_trial && closing_) {
+            } else if (selection->purpose == FileSelection::submit_trial && closing_) {
                 auto* second = find_disc(media_, 2);
                 if (!second) throw std::runtime_error("Open Disc 2 to restore the courtroom");
                 if (!find_disc(media_, 1)) attach_case_disc(matching_disc(*second, selection->paths.front()));
@@ -2776,10 +2897,17 @@ private:
             }
         } catch (const std::exception& error) {
             report(error);
-            if (!cancelled && !pending_ &&
-                selection->purpose != DiscSelection::resume)
+            if (selection->purpose == FileSelection::save_case || selection->purpose == FileSelection::load_case ||
+                selection->purpose == FileSelection::resume_disc) {
+#ifndef IN1D_STORY_TEST
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, selection->purpose == FileSelection::save_case ?
+                    "Could not save case" : "Could not load case", error.what(), window_.get());
+#endif
+            } else if (!cancelled && !pending_) {
                 choose_disc(selection->purpose, selection->number, selection->choices, true);
+            }
         }
+        if (panel_pause_ && !pending_) close_panel();
     }
 
     void clear_movie()
@@ -3038,6 +3166,33 @@ private:
         if (texture_) refresh_video();
     }
 
+    void close_panel()
+    {
+        const auto pause = *panel_pause_;
+        panel_pause_.reset();
+        if (title_) title_deadline_ += SDL_GetTicks() - pause.opened;
+        if (pause.music_only) SDL_ResumeAudioStreamDevice(music_->output.get());
+        if (pause.playing) set_playing(true);
+        hovered_tab_ = -1;
+    }
+
+    void open_panel(Action command)
+    {
+        if (pending_) return;
+        if (office_) office_->scroll_press.reset();
+        if (story_) story_->mouse = {-1,-1};
+        hovered_tab_ = -1;
+        panel_pause_ = PanelPause{SDL_GetTicks(), playing_, !playing_ && music_ && !SDL_AudioStreamDevicePaused(music_->output.get())};
+        try {
+            if (playing_) set_playing(false);
+            if (panel_pause_->music_only) SDL_PauseAudioStreamDevice(music_->output.get());
+            choose_case(command == Action::save_case);
+        } catch (...) {
+            close_panel();
+            throw;
+        }
+    }
+
     void action(Action command)
     {
         close_menu();
@@ -3048,8 +3203,15 @@ private:
             if (find_disc(media_, 1)) new_case();
             else choose_disc();
             break;
-        case Action::save_case: save_case(); break;
-        case Action::resume_case: resume_case(); break;
+        case Action::save_case:
+            if (!office_ && !interview_ && !verdict_) throw std::runtime_error("Open the office or courtroom before saving a case");
+            if (case_file_.empty()) open_panel(command);
+            else save_case(case_file_);
+            break;
+        case Action::resume_case:
+            if (case_file_.empty()) open_panel(command);
+            else resume_case();
+            break;
         case Action::browse: case Action::browse_tapes:
             browsing_tapes_ = command == Action::browse_tapes;
             if (!browsing_tapes_ && media_.size() == 1 && media_.front()->number == 1 && !disc_paths_.second.empty()) {
@@ -3352,6 +3514,8 @@ private:
     void handle(SDL_Event& event)
     {
         try {
+            // Some native dialogs leave the parent window interactive.
+            if (pending_ && event.type != SDL_EVENT_QUIT && event.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED) return;
             switch (event.type) {
             case SDL_EVENT_QUIT:
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED: running_ = false; break;
@@ -3812,6 +3976,8 @@ private:
     Renderer renderer_{nullptr, SDL_DestroyRenderer};
     fs::path settings_file_;
     cue::ViewSettings settings_;
+    struct PanelPause { Uint64 opened; bool playing, music_only; };
+    std::optional<PanelPause> panel_pause_;
     fs::path disc_file_;
     cue::DiscPaths disc_paths_;
     cue::VideoFilter video_filter_;
@@ -3843,7 +4009,8 @@ private:
     std::string status_;
     std::optional<Scene> scene_override_;
     std::optional<mohawk::MovieAsset> movie_composition_;
-    fs::path case_file_;
+    fs::path case_file_; // Explicit --case-file bypasses the interactive dialogs.
+    fs::path last_case_;
     std::string soundfont_;
     checkpoint::History history_;
     SDL_Point scene_layer_size_{positioned_scene_width, positioned_scene_height};
