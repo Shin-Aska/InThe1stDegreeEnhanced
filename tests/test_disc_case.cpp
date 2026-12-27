@@ -283,7 +283,11 @@ void verify(const std::shared_ptr<Data>& d)
     boundary.promises = {2,2};
     expect(boundary.choose(rest).front().asset == 300 && !boundary.directed_acquittal && boundary.score == 12,
            "Eligibility must be tested before applying unsupported promises");
+    const Achievements acquittal{Achievement::verdict, Achievement::acquitted};
+    expect(boundary.achievements == acquittal, "Awarded unsupported motives or No comment");
     assets(weak.choose(rest), {310,311});
+    expect(weak.achievements == Achievements{Achievement::dismissed} && exhausted.achievements == weak.achievements,
+           "A directed ruling must count only as a dismissal");
     expect(weak.phase == Phase::result && weak.directed_acquittal && weak.available.empty() &&
            !weak.murder_verdict && !weak.theft_verdict && weak.ending == Reel{{2,310},{2,311}}, "Directed acquittal");
     reject(weak, rest);
@@ -305,15 +309,23 @@ void verify(const std::shared_ptr<Data>& d)
     expect(acquit.active == 5 && acquit.choices(4501).size() == 2, "Hayes at a low score");
     expect(acquit.no_questions() && acquit.choose(dismiss).front().asset == 344, "No questions for Hayes");
     expect(acquit.score == 38 && acquit.theft_verdict == 5400 && acquit.murder_verdict == 5425, "Acquittal");
+    expect(acquit.achievements == acquittal, "No comment predicted an acquittal");
 
     Game lesser(d);
     run(lesser, yvonne_office);
     run(lesser, no_promises);
     run(lesser, yvonne_court);
     expect(lesser.available.contains(3), "Fourth witness was never called into the case");
+    auto looper = lesser;
+    (void)looper.choose(call+3);
+    expect(looper.achievements.empty(), "Calling Looper alone should not count as questioning her");
+    (void)looper.choose(3501);
+    expect(looper.achievements == Achievements{Achievement::surprise_witness}, "Missed Looper testimony");
     (void)lesser.choose(rest);
     (void)lesser.choose(dismiss);
     expect(lesser.score == 34 && lesser.theft_verdict == 5401 && lesser.murder_verdict == 5426, "Manslaughter");
+    expect(lesser.achievements == Achievements{Achievement::verdict, Achievement::manslaughter},
+           "Missed the manslaughter outcome after the theft correction");
     expect(lesser.transition_music(1, 370) == 1113, "Verdict music");
     assets(lesser.ending, {341,350,450,5900,370,5401,372,5426,381,415,421,430});
 
@@ -321,15 +333,56 @@ void verify(const std::shared_ptr<Data>& d)
     run(both, ruby_office);
     run(both, yvonne_office);
     Game perfect = both;
+    auto incomplete = both;
+    for (Id c : {102,3001,110}) (void)incomplete.choose(c);
+    expect(incomplete.achievements.empty(), "An unfinished interview topic counted");
     run(perfect, simon_office);
+    expect(perfect.achievements == Achievements{Achievement::three_sides}, "Missed the third interview");
     run(perfect, both_promises);
     run(perfect, ruby_court);
     run(perfect, yvonne_court);
     run(perfect, simon_court);
     run(perfect, looper_court);
     expect(perfect.score == 100 && perfect.phase == Phase::defense && perfect.active == 4, "Automatic rest at cap");
+    expect(perfect.achievements == Achievements{Achievement::three_sides, Achievement::surprise_witness,
+           Achievement::promises_kept}, "Wrong milestones after automatic rest");
+    auto complete = perfect;
+    (void)complete.choose(4028);
+    (void)complete.choose(4044);
+    const Achievements best{Achievement::three_sides, Achievement::surprise_witness, Achievement::promises_kept,
+                            Achievement::verdict, Achievement::called_it, Achievement::first_degree,
+                            Achievement::score_75, Achievement::score_100};
+    expect(complete.achievements == best, "Wrong milestones for a perfect first-degree case");
+    Game replayed(d);
+    replayed.replay(complete.commands, false);
+    expect(replayed.achievements == best, "Replayed commands lost an achievement");
+    for (int score : {74,75,99,100}) {
+        auto final = perfect;
+        final.score = score;
+        while (final.phase == Phase::defense) (void)final.choose(dismiss);
+        expect(final.phase == Phase::result && final.score == score &&
+               final.achievements.contains(Achievement::score_75) == (score >= 75) &&
+               final.achievements.contains(Achievement::score_100) == (score == 100),
+               "Wrong final score awards for " + std::to_string(score));
+    }
     (void)perfect.choose(dismiss);
     expect(perfect.murder_verdict == 5427, "Score alone must not convict in the first degree");
+    expect(perfect.achievements == Achievements{Achievement::three_sides, Achievement::surprise_witness,
+           Achievement::promises_kept, Achievement::score_75, Achievement::score_100,
+           Achievement::verdict, Achievement::second_degree}, "Wrong verdict or prediction with a perfect score");
+    Game partial_case(d);
+    run(partial_case, ruby_office);
+    run(partial_case, yvonne_office);
+    run(partial_case, simon_office);
+    for (Id c : {200,202,220,230,235}) (void)partial_case.choose(c);
+    run(partial_case, ruby_court);
+    run(partial_case, yvonne_court);
+    run(partial_case, simon_court);
+    (void)partial_case.choose(rest);
+    while (partial_case.phase == Phase::defense) (void)partial_case.choose(dismiss);
+    expect(partial_case.achievements == Achievements{Achievement::three_sides, Achievement::verdict,
+           Achievement::called_it, Achievement::second_degree, Achievement::score_75},
+           "Unexpected awards for a correctly predicted second-degree verdict");
 
     run(both, both_promises);
     run(both, ruby_court);
@@ -348,6 +401,7 @@ void verify(const std::shared_ptr<Data>& d)
         if (defense.active == 4) expect(defense.no_questions(), "Defense witness inherited a previous question");
     }
     assets(both.choose(rest), {301,320,5206,5201,330});
+    expect(both.achievements.contains(Achievement::promises_kept), "Missed supported motives on early rest");
     expect(both.score == 88 && both.active == 4, "Supported commitments or defense");
     (void)both.choose(4028);
     auto stop = both;
@@ -355,6 +409,8 @@ void verify(const std::shared_ptr<Data>& d)
     assets(both.choose(4044), {4018,345,306,350,450,5900,370,5401,372,5428,383,410});
     expect(both.score == 98 && both.phase == Phase::result && both.murder_verdict == 5428 &&
            both.ending.front().disc == 2 && both.ending.back().disc == 1, "First-degree ending and disc handoff");
+    expect(both.achievements.contains(Achievement::score_75) && !both.achievements.contains(Achievement::score_100),
+           "A first-degree conviction alone is not a perfect score");
     reject(both, 4044);
     expect(both.transition_music(1, 370) == 1115, "First degree music");
 }

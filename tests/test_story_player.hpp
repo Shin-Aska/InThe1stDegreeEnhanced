@@ -204,9 +204,18 @@ struct StoryDriver {
                        first.video_filter_.mode() == soft && first.video_filter_.ai_unavailable(),
                        "First launch should request Smart Upscale and fall back on the dummy driver");
             ui.require(!fs::exists(file), "Fallback changed the preference on disk");
-            ui.require(std::size(view_items) == 3 && view_items[0].action == Action::office &&
-                       view_items[1].action == Action::interviews && view_items[2].action == Action::courtroom,
+            ui.require(std::size(view_items) == 4 && view_items[0].action == Action::office &&
+                       view_items[1].action == Action::interviews && view_items[2].action == Action::courtroom &&
+                       view_items[3].action == Action::achievements,
                        "Missing View commands");
+            ui.key(SDLK_V, SDL_KMOD_ALT);
+            ui.key(SDLK_END);
+            ui.key(SDLK_RETURN);
+            first.render();
+            ui.require(first.achievement_panel_.has_value() && first.menu_ < 0 && !first.pending_,
+                       "Achievements should open without discs");
+            ui.key(SDLK_ESCAPE);
+            ui.require(!first.achievement_panel_ && !fs::exists(file), "Achievements wrote settings or failed to close");
             ui.key(SDLK_S, SDL_KMOD_CTRL);
             ui.require(!first.pending_, "Save offered to write an empty case");
             const auto prior = first.status_;
@@ -329,6 +338,22 @@ struct StoryDriver {
             cue::ViewSettings::load(file).monitor != "missing#1")
             throw std::runtime_error("Display preferences did not round trip");
         check_graphics_settings(directory, file);
+        const storage::SaveStage progress(directory / "progress-test");
+        const auto awards = progress.directory / "save";
+        std::ofstream(awards, std::ios::binary) << "verdict=1\r\nunknown=1\nfirst_degree=0\n";
+        cue::AchievementLog log(awards);
+        using enum story::Achievement;
+        if (log.earned() != story::Achievements{verdict} || !log.record({verdict}).empty() ||
+            log.record({verdict,called_it,first_degree}) != story::Achievements{called_it,first_degree} || log.unsaved() ||
+            cue::AchievementLog(awards).earned() != story::Achievements{verdict,called_it,first_degree})
+            throw std::runtime_error("Achievement merge, persistence or duplicate suppression failed");
+        if (log.record({verdict,first_degree,score_75,score_100}) != story::Achievements{score_75,score_100} ||
+            cue::AchievementLog(awards).earned() != story::Achievements{verdict,called_it,first_degree,score_75,score_100})
+            throw std::runtime_error("Adding score milestones lost previous unlocks");
+        cue::AchievementLog blocked(progress.directory / "missing" / "achievements.ini");
+        blocked.record({three_sides});
+        if (!blocked.unsaved() || !blocked.earned().contains(three_sides))
+            throw std::runtime_error("Write failure lost the session's achievements");
     }
 
     static void dialog_keys(std::initializer_list<SDL_Keycode> keys)
@@ -747,6 +772,7 @@ struct StoryDriver {
         fs::remove(branch.parent_path());
         fs::remove(original);
         fs::remove(recent);
+        fs::remove(scratch.directory / "achievements.ini");
     }
 
     void start_art_review()
@@ -1030,7 +1056,8 @@ struct StoryDriver {
         const auto& restored = player.story_->game;
         require(player.status_ == "Case resumed" && restored.score == copy.score && restored.values == copy.values &&
                 restored.current == copy.current && restored.commands == copy.commands && restored.phase == copy.phase &&
-                restored.ending == copy.ending && restored.active == copy.active && restored.promises == copy.promises &&
+                restored.ending == copy.ending && restored.achievements == copy.achievements &&
+                player.achievement_notice_.empty() && restored.active == copy.active && restored.promises == copy.promises &&
                 restored.ruby_answers == copy.ruby_answers &&
                 restored.directed_acquittal == copy.directed_acquittal &&
                 restored.defense_questioned == copy.defense_questioned, "Saved case changed on reload");
@@ -1150,6 +1177,10 @@ struct StoryDriver {
             choose(story::dismiss, true);
             require(player.story_->game.phase == story::Phase::result &&
                     player.story_->game.murder_verdict == verdict, "Wrong alternate verdict");
+            using Award = story::Achievement;
+            const auto outcome = both ? Award::second_degree : verdict == 5425 ? Award::acquitted : Award::manslaughter;
+            require(player.achievement_notice_ == (both ? story::Achievements{outcome,Award::score_100} :
+                    story::Achievements{outcome}), "Missing or duplicate achievement for an alternate verdict");
             click(A::results);
             inspect("ending-" + std::to_string(verdict));
             click(A::new_case);
@@ -1234,7 +1265,33 @@ struct StoryDriver {
         for (const auto& item : view_items)
             require(player.dropdown(2).w >= 24 + player.bar_width(item.title) + 8 + player.bar_width(item.shortcut) + 13,
                     "View label overlaps its shortcut");
+        for (const auto& award : cue::achievement_list)
+            require(player.bar_width(award.description) <= 434, "Achievement description overlaps the checkmark");
         inspect("menu-view");
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 312, menu_height+menu_padding+3.5f*menu_row_height);
+        require(player.achievement_panel_ && !player.pending_ && player.media_.size() == 1,
+                "Achievements changed the attached discs");
+        if (player.music_) require(SDL_AudioStreamDevicePaused(player.music_->output.get()), "Office music kept playing");
+        inspect("achievements-locked");
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 270, 470);
+        inspect("achievements-verdicts-locked");
+        key(SDLK_RETURN);
+        inspect("achievement-dismissed");
+        key(SDLK_LEFT);
+        inspect("achievement-score-100");
+        key(SDLK_ESCAPE);
+        key(SDLK_PAGEDOWN);
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 90, 470);
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 90, 185);
+        inspect("achievement-secret");
+        key(SDLK_ESCAPE);
+        require(player.achievement_panel_.has_value(), "Esc from a portrait should return to the list");
+        key(SDLK_N, SDL_KMOD_CTRL);
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 540, 470);
+        require(!player.achievement_panel_ && !player.story_->confirm && player.story_->game.commands == commands,
+                "Achievement panel leaked input into the case");
+        if (player.music_) require(!SDL_AudioStreamDevicePaused(player.music_->output.get()), "Office music stayed paused");
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 304, 20);
         pointer(SDL_EVENT_MOUSE_BUTTON_UP, 57, 422);
         require(player.menu_ == -1 && !player.story_playing() && player.story_->game.commands == commands,
                 "Clicking outside a menu selected the witness underneath it");
@@ -1505,8 +1562,19 @@ struct StoryDriver {
         key(SDLK_RETURN);
         require(player.menu_ == -1 && player.story_playing(), "Playback menu stopped the scene");
         require(!player.playing_, "Pause");
+        const auto paused = player.playhead();
+        key(SDLK_V, SDL_KMOD_ALT);
+        key(SDLK_END);
+        key(SDLK_RETURN);
+        require(player.achievement_panel_.has_value(), "Keyboard View / Achievements");
+        key(SDLK_ESCAPE);
+        require(!player.playing_ && player.playhead() == paused, "Achievements resumed a paused scene");
         key(SDLK_SPACE);
         require(player.playing_, "Resume");
+        player.action(Action::achievements);
+        require(!player.playing_ && player.achievement_panel_, "Achievements did not pause playback");
+        key(SDLK_ESCAPE);
+        require(player.playing_ && player.story_playing(), "Achievements did not resume playback");
         finish();
         require(player.title_, "Missing title");
         inspect("title");
@@ -1724,9 +1792,19 @@ struct StoryDriver {
         route(yvonne_court);
         inspect("looper");
         choose(243);
+        require(player.achievements_.earned().empty(), "Premature achievement");
         require(player.story_->topic == 3501, "Looper did not open his topic");
         inspect("looper-active");
-        route(std::span{looper_court}.subspan(1));
+        choose(3501);
+        require(player.achievement_notice_ == story::Achievements{story::Achievement::surprise_witness},
+                "Missing unlock notice");
+        inspect("achievement-notice");
+        const auto notice = player.notice_area_;
+        require(notice.w > 0 && notice.h > 0, "Unlock notice did not appear after testimony");
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, notice.x+notice.w-25, notice.y+12);
+        require(player.achievement_panel_ && player.achievement_notice_.empty(), "Clicking View did not open achievements");
+        key(SDLK_ESCAPE);
+        route(std::span{looper_court}.subspan(2));
         choose(story::rest, true);
         inspect("james");
         music(1210);
@@ -1742,6 +1820,8 @@ struct StoryDriver {
         const auto last_topic = player.story_->game.data->questions.at(4044).topic;
         if (player.story_->topic != last_topic) click(A::topic, last_topic);
         click(A::choose, 4044);
+        require(!player.achievements_.earned().contains(story::Achievement::first_degree),
+                "An achievement spoiled the verdict during playback");
         key(SDLK_ESCAPE);
         require(player.story_playing() && player.scene_sequence_->cues.at(player.scene_sequence_->current).asset == 345,
                 "Interrupting the second confrontation lost James's confession");
@@ -1750,9 +1830,18 @@ struct StoryDriver {
                 "Interrupting the confession skipped the courtroom response");
         key(SDLK_S);
         const auto interrupted_ending = player.story_->game;
+        require(player.achievement_notice_ == story::Achievements{story::Achievement::verdict, story::Achievement::called_it,
+                story::Achievement::score_75, story::Achievement::first_degree} && player.achievements_.earned().size() == 6,
+                "Expected all four new awards in one verdict notice");
+        inspect("achievement-verdict-notice");
+        require(player.notice_area_.h > notice.h, "Grouped notice did not grow to fit the names");
+        player.notice_until_ = SDL_GetTicks();
+        player.render();
+        require(!player.notice_area_.w, "Expired notice still accepts clicks");
         key(SDLK_L, SDL_KMOD_CTRL);
         require(player.story_->game.commands.back() == 4028, "Could not restore the first confrontation");
         choose(4044, true);
+        require(player.achievement_notice_.empty(), "Replaying an ending announced duplicate achievements");
         require(player.story_->game.murder_verdict == 5428 && player.story_->game.score == 98, "Wrong verdict");
         require(player.story_->game.score == interrupted_ending.score &&
                 player.story_->game.murder_verdict == interrupted_ending.murder_verdict &&
@@ -1787,6 +1876,8 @@ struct StoryDriver {
         choose(story::rest, true);
         require(player.story_->game.directed_acquittal && player.story_->game.phase == story::Phase::result,
                 "The judge should have ended the trial");
+        require(player.achievement_notice_ == story::Achievements{story::Achievement::dismissed},
+                "Missed the directed ruling or credited a jury verdict");
         const auto verdict_path = player.case_save_path();
         player.case_file_ = output / "directed.save";
         checkpoint();
@@ -1816,6 +1907,21 @@ struct StoryDriver {
         require(rejected && player.story_->game.commands.empty(), "Accepted impossible save or lost live case");
         player.case_file_ = intact_path;
         other_verdicts();
+        const auto progress = player.settings_file_.parent_path() / "achievements.ini";
+        require(player.achievements_.earned().size() == cue::achievement_list.size() &&
+                cue::AchievementLog(progress).earned() == player.achievements_.earned(),
+                "Achievement progress did not survive new cases, restores and alternate slots");
+        player.action(Action::achievements);
+        inspect("achievements-complete");
+        key(SDLK_RIGHT);
+        inspect("achievements-verdicts-complete");
+        key(SDLK_LEFT);
+        key(SDLK_RETURN);
+        inspect("achievement-three-sides");
+        key(SDLK_RIGHT);
+        inspect("achievement-witness");
+        key(SDLK_ESCAPE);
+        key(SDLK_ESCAPE);
         alternate_questions();
         final_frame();
         key(SDLK_T, SDL_KMOD_CTRL);
@@ -1865,20 +1971,24 @@ int main(int argc, char** argv) try {
     launch.video = cue::VideoMode::original;
     launch.hidden = enabled("--review-art");
     const storage::SaveStage prefs(output / "story-settings");
+    const auto progress = prefs.directory / "achievements.ini";
     Player player(launch, prefs.directory / "save");
     if (argc == 5 && enabled("--test-layouts")) {
         player.open_discs(std::array{fs::path(argv[1]),fs::path(argv[4])},OpenMode::preview);
         StoryDriver{player,output,false}.check_layouts();
+        fs::remove(progress);
         return 0;
     }
     if (argc >= 4 && std::string_view(argv[3]) == "--test-replies") {
         if (argc < 6) throw std::runtime_error("--test-replies requires Disc 2 and the reply routes file");
         player.open_discs(std::array{fs::path(argv[1]), fs::path(argv[4])}, OpenMode::preview);
         StoryDriver{player, output, enabled("--capture"), launch.hidden}.check_replies(argv[5],enabled("--ultrawide"));
+        fs::remove(progress);
         return 0;
     }
     player.open_discs(std::array{fs::path(argv[1])});
     StoryDriver{player, output, enabled("--capture"), launch.hidden}.play();
+    fs::remove(progress);
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

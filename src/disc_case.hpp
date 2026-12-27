@@ -124,6 +124,11 @@ struct Clip {
 
 using Reel = std::vector<Clip>;
 enum class Phase { office, prediction, opening, call = 4, prosecution, defense, result };
+enum class Achievement {
+    three_sides, surprise_witness, promises_kept, called_it, score_75, score_100,
+    dismissed, verdict, acquitted, manslaughter, second_degree, first_degree
+};
+using Achievements = std::set<Achievement>;
 
 // Stable input tokens in saved games. Questions use their archive IDs.
 inline constexpr Id visit = 100, leave = 110, trial = 200, predict = 201;
@@ -135,6 +140,9 @@ struct Game {
     std::shared_ptr<const Data> data;
     Phase phase = Phase::office;
     std::vector<Id> commands;
+    // Derived from the history, including on resume. Only the player commits
+    // these to the permanent collection once a turn has finished.
+    Achievements achievements;
     int score;
     int active = -1;
     std::array<int, 6> values{};
@@ -164,7 +172,7 @@ struct Game {
     [[nodiscard]] Reel choose(Id command);
     void replay(std::span<const Id> history, bool legacy);
 private:
-    std::set<int> visited, departed;
+    std::set<int> visited, departed, completed_topic;
     bool ruby_ended_visit = false;
     std::map<Id, bool> visibility;
     std::map<Id, Id> trial_roots, examinations;

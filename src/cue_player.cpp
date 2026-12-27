@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "achievement_panel.hpp"
 #include "case_checkpoint.hpp"
 #include "courtroom_rules.hpp"
 #include "cue_midi.hpp"
@@ -576,7 +577,7 @@ void SDLCALL selected_files(void* userdata, const char* const* files, int)
 }
 
 enum class Action { open_disc, new_case, save_case, resume_case, browse, browse_tapes, quit, play_pause, restart,
-                    office, interviews, courtroom, fullscreen, settings };
+                    office, interviews, courtroom, achievements, fullscreen, settings };
 
 struct Item { const char* title; const char* shortcut; Action action; };
 constexpr Item file_items[]{{"Open discs...", "Ctrl+O", Action::open_disc}, {"Browse movies", "M", Action::browse},
@@ -584,7 +585,7 @@ constexpr Item file_items[]{{"Open discs...", "Ctrl+O", Action::open_disc}, {"Br
     {"Load case...", "Ctrl+L", Action::resume_case}, {"New case", "Ctrl+N", Action::new_case}, {"Quit", "", Action::quit}};
 constexpr Item playback_items[]{{"Play / Pause", "Space", Action::play_pause}, {"Restart", "R", Action::restart}};
 constexpr Item view_items[]{{"Office", "F2", Action::office}, {"Interviews", "F3", Action::interviews},
-    {"Courtroom", "F4", Action::courtroom}};
+    {"Courtroom", "F4", Action::courtroom}, {"Achievements", "", Action::achievements}};
 
 struct Menu { const char* title; SDL_FRect tab; std::span<const Item> items; float dropdown_width = 228; };
 constexpr std::array menus{
@@ -609,6 +610,7 @@ public:
                 SDL_WINDOW_HIDDEN), SDL_DestroyWindow),
           renderer_(window_ ? SDL_CreateRenderer(window_.get(), launch.snapshot.empty() ? nullptr : "software") : nullptr, SDL_DestroyRenderer),
           settings_file_(settings_file), settings_(cue::ViewSettings::load(settings_file)),
+          achievements_(settings_file.empty() ? fs::path{} : settings_file.parent_path() / "achievements.ini"),
           devices_(launch.devices), active_gpu_(launch.gpu.empty() ? "auto" : launch.gpu),
           disc_file_(disc_file), disc_paths_(cue::DiscPaths::load(disc_file)),
           scene_override_(launch.scene), case_file_(launch.case_file),
@@ -704,6 +706,7 @@ private:
         stop_scene_music();
         artwork_.clear();
         media_ = std::move(media);
+        achievement_notice_.clear();
         story_.reset();
         title_ = false;
         reel_mode_ = ReelMode::idle;
@@ -979,6 +982,8 @@ private:
             status_ = "Case resumed";
             log_story();
             remember_discs();
+            // Only a fully validated history counts. Do not replay old notices.
+            if (!snapshot_mode_) achievements_.record(story_->game.achievements);
             return;
         }
 
@@ -1307,6 +1312,7 @@ private:
         if (!disc) throw std::runtime_error("Select Disc 1 to start a case");
         auto screen = read_story(*disc);
         show_office();
+        achievement_notice_.clear();
         story_.emplace(std::move(screen));
         history_ = {};
         trial_entered_ = false;
@@ -1522,6 +1528,12 @@ private:
             story_->game = std::move(*story_->next);
             story_->next.reset();
             const auto& g = story_->game;
+            if (!snapshot_mode_) {
+                achievement_notice_ = achievements_.record(g.achievements);
+                // One notice per scene, with extra reading time for each name.
+                if (!achievement_notice_.empty())
+                    notice_until_ = SDL_GetTicks() + 2500 + 1000*achievement_notice_.size();
+            }
             if (g.phase == story::Phase::result && !g.directed_acquittal) show_title();
             if ((story_->list && g.phase == story::Phase::office) || g.phase == story::Phase::prediction ||
                 g.phase == story::Phase::opening || g.phase == story::Phase::result) {
@@ -1571,6 +1583,7 @@ private:
 
     void play_story(const story::Reel& reel, ReelMode mode, story::Id question = 0)
     {
+        achievement_notice_.clear();
         SceneSequence seq{SceneDestination::disc_story};
         for (const auto& clip : reel) {
             const auto first_cue = seq.cues.size();
@@ -3264,6 +3277,7 @@ private:
 
     void close_panel()
     {
+        achievement_panel_.reset();
         const auto pause = *panel_pause_;
         panel_pause_.reset();
         if (title_) title_deadline_ += SDL_GetTicks() - pause.opened;
@@ -3314,6 +3328,22 @@ private:
             }
             auto* first = find_disc(media_, 1);
             auto* image = first ? &first->image : nullptr;
+            if (command == Action::achievements) {
+                // Remembered launches open just Disc 1. Read the other disc's
+                // portraits without attaching it to the case or opening a picker.
+                auto* second = find_disc(media_, 2);
+                std::unique_ptr<DiscMedia> extra;
+                if (first && story_ && !second) {
+                    extra = locate_other_disc(*first);
+                    second = extra.get();
+                }
+                achievement_panel_.emplace(renderer_.get(), story_ ? &*story_ : nullptr, achievements_,
+                                           image, second ? &second->image : nullptr, canvas_.x);
+                if (!achievement_notice_.empty() && SDL_GetTicks() < notice_until_)
+                    achievement_panel_->select(*achievement_notice_.rbegin());
+                achievement_notice_.clear();
+                return;
+            }
             edit_settings(image);
         } catch (...) {
             close_panel();
@@ -3361,7 +3391,7 @@ private:
             selection_ = scroll_ = 0;
             break;
         case Action::quit: running_ = false; break;
-        case Action::settings: open_panel(command); break;
+        case Action::settings: case Action::achievements: open_panel(command); break;
         case Action::play_pause:
             if (scene_sequence_ || (interview_ && interview_->turn)) {
                 set_playing(!playing_);
@@ -3526,6 +3556,10 @@ private:
             return;
         }
         if (story_visible()) {
+            if (!achievement_notice_.empty() && SDL_GetTicks() < notice_until_ && contains(notice_area_, x, y)) {
+                action(Action::achievements);
+                return;
+            }
             const SDL_FRect picture = wide_.width ? wide_.picture : SDL_FRect{0,40,640,480};
             const int index = story_->hit(x, y);
             if (index >= 0) story_button(story_->buttons.at(index));
@@ -3663,6 +3697,10 @@ private:
         try {
             // Some native dialogs leave the parent window interactive.
             if (pending_ && event.type != SDL_EVENT_QUIT && event.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED) return;
+            if (achievement_panel_ && event.type != SDL_EVENT_QUIT && event.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+                if (!achievement_panel_->handle(event)) close_panel();
+                return;
+            }
             switch (event.type) {
             case SDL_EVENT_QUIT:
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED: running_ = false; break;
@@ -4055,7 +4093,7 @@ private:
             const auto& item = items[i];
             const float y = box.y + menu_padding + i*menu_row_height;
             const bool hot = menu_row_ == i;
-            if (item.action == Action::save_case || item.action == Action::quit)
+            if (item.action == Action::save_case || item.action == Action::quit || item.action == Action::achievements)
                 fill_rect({box.x+12, y-1, box.w-24, 1}, bar_rule);
             if (hot) {
                 fill_rect({box.x+2, y, box.w-4, menu_row_height-1}, bar_hover);
@@ -4085,6 +4123,7 @@ private:
             canvas_ = target;
             if (story_) story_->mouse = {-1,-1};
             if (office_) office_->scroll_press.reset();
+            if (achievement_panel_) achievement_panel_->resize(canvas_.x);
             hovered_tab_ = -1;
         }
         wide_ = {};
@@ -4137,6 +4176,7 @@ private:
             if (movie_ || scene_sequence_ || playing_question_prompt()) text(712, 486, playing_ ? "Playing" : "Paused", {240, 183, 106, 255});
         }
 
+        notice_area_ = {};
         if (!filter_notice_.empty() && menu_ < 0) {
             // Start the timer after the first frame's artwork has been processed.
             const auto now = SDL_GetTicks();
@@ -4150,6 +4190,12 @@ private:
             }
         }
         if (menu_ >= 0) render_dropdown();
+        else if (achievement_panel_) achievement_panel_->draw();
+        else if (story_layout_ && !story_playing() && !story_->confirm && !achievement_notice_.empty() &&
+                 SDL_GetTicks() < notice_until_) {
+            notice_area_ = cue::draw_achievement_notice(renderer_.get(),*story_,achievement_notice_,
+                                                        (wide_.width ? wide_.picture.x+wide_.picture.w : 640.f)-8);
+        }
     }
 
     Window window_{nullptr, SDL_DestroyWindow};
@@ -4158,6 +4204,10 @@ private:
     cue::ViewSettings settings_;
     std::string filter_notice_;
     Uint64 filter_notice_until_ = 0;
+    cue::AchievementLog achievements_;
+    story::Achievements achievement_notice_;
+    SDL_FRect notice_area_{};
+    Uint64 notice_until_ = 0;
     struct PanelPause { Uint64 opened; bool playing, music_only; };
     std::optional<PanelPause> panel_pause_;
     cue::DisplayMode last_fullscreen_ = cue::DisplayMode::borderless;
@@ -4224,6 +4274,7 @@ private:
     Uint64 title_deadline_ = 0;
     SDL_Point story_origin_{0, 4};
     std::optional<story::Screen> story_;
+    std::optional<cue::AchievementPanel> achievement_panel_;
     ReelMode reel_mode_ = ReelMode::idle;
     cue::Artwork story_art_;
     std::vector<SceneLayer> story_layers_;

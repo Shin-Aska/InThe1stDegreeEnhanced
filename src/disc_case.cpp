@@ -407,9 +407,15 @@ void Game::ask(Id id, Reel& reel)
     }
     if (a.effect == 3 && current[2501] == profile.original_root) current[2501] = profile.alternate_root;
     if (!in_court()) {
+        // A forced end to Ruby's visit clears all topics without finishing them.
+        if (active >= 0 && !a.next) {
+            completed_topic.insert(active);
+            if (completed_topic.size() == profile.interviews.size()) achievements.insert(Achievement::three_sides);
+        }
         if (active >= 0 && !has_questions(active)) leave_office_witness(reel);
         return;
     }
+    if (phase == Phase::prosecution && active == 3) achievements.insert(Achievement::surprise_witness);
     if (a.examination) examinations[branch] = a.examination;
     if (a.report) {
         reports[active == 0 ? Id{2000} : branch].insert(a.report);
@@ -512,6 +518,7 @@ void Game::rest_case(Reel& reel)
         // 33:32a0 takes the directed-verdict branch before motive scoring.
         // There is no jury, defense or return to the witness selection.
         directed_acquittal = true;
+        achievements.insert(Achievement::dismissed);
         phase = Phase::result;
         available.clear();
         active = -1;
@@ -519,6 +526,8 @@ void Game::rest_case(Reel& reel)
         reel.insert(reel.end(), ending.begin(), ending.end());
         return;
     }
+    if (promises[0] == 2 && promises[1] == 2 && facts.contains(0) && facts.contains(1))
+        achievements.insert(Achievement::promises_kept);
     for (Id i = 0; i < 2; ++i) {
         if (!promises[i]) continue;
         const int delta = p.adjustments.at((facts.contains(i) ? 0 : 2) + promises[i] - 1);
@@ -597,6 +606,16 @@ void Game::decide(Reel& reel)
     append(ending, 1, 372);
     append(ending, 1, murder_verdict);
     const Id grade = murder_verdict - 5425;
+    achievements.insert(Achievement::verdict);
+    // Use the announced verdict, after the evidence overrides and theft correction.
+    static constexpr std::array outcomes{Achievement::acquitted, Achievement::manslaughter,
+                                         Achievement::second_degree, Achievement::first_degree};
+    achievements.insert(outcomes.at(grade));
+    // Prediction zero is "No comment", even when the jury acquits.
+    if (prediction && prediction == grade) achievements.insert(Achievement::called_it);
+    // Only the final score counts. Testimony can still cost points at the cap.
+    if (score >= 75) achievements.insert(Achievement::score_75);
+    if (score == 100) achievements.insert(Achievement::score_100);
     append(ending, 1, 380 + grade);
     if (grade == 3) {
         append(ending, 1, 410);
