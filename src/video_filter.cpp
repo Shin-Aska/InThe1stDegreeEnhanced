@@ -77,18 +77,22 @@ const VideoFrame& VideoFilter::denoised(const VideoFrame& source)
     return smoothed_;
 }
 
-const VideoFrame& VideoFilter::apply(const VideoFrame& frame)
+const VideoFrame& VideoFilter::apply(const VideoFrame& frame, MovieKind kind)
 {
+    character_applied_ = false;
+    redraw_applied_ = false;
     if (mode_ == VideoMode::original) return frame;
     // Bound scratch memory for unrelated movies opened through the browser.
     if (frame.width <= 0 || frame.height <= 0 || frame.width > 2048 || frame.height > 2048 ||
         frame.width * frame.height > 1024 * 1024) return frame;
 
+    // Keep the stabilized movie before display-only hair and fabric detail.
+    // Rotate the buffers here, before overwriting the 2x intermediate.
+    if (mode_ == VideoMode::remastered) std::swap(previous_display_, output_);
     resize(output_, frame, 2);
     if (neural()) {
         try {
-            upscale(frame);
-            return output_;
+            return upscale(frame, kind);
         } catch (const std::runtime_error& error) {
             fallback(error.what());
         }

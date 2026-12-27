@@ -6,6 +6,7 @@ struct FaceEntry {
 };
 #include "face_tracks.inc"
 #include "still_faces.inc"
+#include "small_face_tracks.inc"
 #include "face_weights.inc"
 static_assert(std::size(face_weights) == (8*9+1)*24 + (24*9+1)*(6*24+12));
 static_assert(std::size(cast_bias) == 8*24);
@@ -15,7 +16,7 @@ struct Face {
     int actor;
 };
 
-std::optional<Face> locate_face(const VideoFrame& frame, bool still)
+std::uint64_t face_signature(const VideoFrame& frame)
 {
     // Key the guidance by decoded pixels so seeks, dropped frames, QuickTime
     // edit lists and interleaved movies cannot put a face on another frame.
@@ -28,8 +29,14 @@ std::optional<Face> locate_face(const VideoFrame& frame, bool still)
             key = key*0x100000001b3ULL + rgb[0] + (rgb[1]<<8) + (rgb[2]<<16);
         }
     }
-    const auto* begin = still ? std::begin(still_faces) : std::begin(face_entries);
-    const auto* end = still ? std::end(still_faces) : std::end(face_entries);
+    return key;
+}
+
+template<std::size_t N>
+std::optional<Face> locate_face(std::uint64_t key, const FaceEntry (&table)[N])
+{
+    const auto* begin = std::begin(table);
+    const auto* end = std::end(table);
     const auto it = std::lower_bound(begin, end, key,
         [](const FaceEntry& entry, std::uint64_t value) { return entry.key < value; });
     if (it == end || it->key != key) return std::nullopt;

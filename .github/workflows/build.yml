@@ -38,6 +38,13 @@ jobs:
           if ($app.Count -ne 1 -or $app.VersionInfo.ProductName -ne 'In the 1st Degree Enhanced') {
             throw 'Missing application or version resource'
           }
+          if (-not (Test-Path -LiteralPath (Join-Path $app[0].DirectoryName 'ai-remastered.md') -PathType Leaf)) {
+            throw 'Missing Neural Restoration guide'
+          }
+          $model = Join-Path $app[0].DirectoryName 'character-redraw.dat'
+          if ((Get-FileHash -LiteralPath $model).Hash -ne (Get-FileHash -LiteralPath 'models/character-redraw.dat').Hash) {
+            throw 'Packaged character redraw model differs from the build input'
+          }
           python tests/test_startup.py $app.FullName build/artwork
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item $zip.FullName dist
@@ -80,6 +87,8 @@ jobs:
           /tmp/icon-env/bin/python tests/test_startup.py "$PWD/build/check/usr/bin/inthe1stdegreeenhanced" build/artwork
           test -s build/check/usr/share/icons/hicolor/256x256/apps/inthe1stdegreeenhanced.png
           test -s build/check/usr/share/applications/inthe1stdegreeenhanced.desktop
+          test -s build/check/usr/share/doc/inthe1stdegreeenhanced/ai-remastered.md
+          cmp models/character-redraw.dat build/check/usr/share/inthe1stdegreeenhanced/character-redraw.dat
           mkdir dist
           cp build/packages/*.deb dist/
           git -c safe.directory="$PWD" archive --format=zip --prefix=InThe1stDegreeEnhanced/ --output=dist/InThe1stDegreeEnhanced-source.zip HEAD

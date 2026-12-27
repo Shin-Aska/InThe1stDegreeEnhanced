@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "video_filter.hpp"
+#include "graphics_device.hpp"
 
 #include <SDL3/SDL.h>
 #define GL_GLEXT_PROTOTYPES 1
@@ -8,7 +9,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -37,7 +41,8 @@ T load(const char* name)
     return reinterpret_cast<T>(address);
 }
 
-using Bank = std::array<const char*, 6>;
+// The final pass samples the guide, anchor, disc and nine RGBA output planes.
+using Bank = std::array<const char*, 12>;
 struct Layer {
     const char* output;
     Bank inputs;
@@ -48,6 +53,9 @@ struct Layer {
 // operate at the source resolution, using four features per RGBA texture.
 #include "remaster_weights.inc"
 #include "still_weights.inc"
+#include "scenery_weights.inc"
+#include "travel_weights.inc"
+#include "scenery.inc"
 #include "resolution_weights.inc"
 #include "detail_weights.inc"
 #include "portrait_detail_weights.inc"
@@ -58,12 +66,48 @@ static_assert(std::size(reconstruction_weights) == 9*(4*16 + 3*16*16 + 16*4) + 4
 static_assert(std::size(detail_weights) == 9*(4*12 + 2*12*12 + 12*4) + 3*12 + 4);
 static_assert(std::size(portrait_detail_weights) == 9*(8*16 + 2*16*16 + 16*4) + 3*16 + 4);
 static_assert(std::size(still_weights) == 24324);
-static_assert(std::size(resolution_weights) == 9*(4*24 + 4*24*24 + 24*12) + 5*24 + 12);
+static_assert(std::size(scenery_weights) == std::size(still_weights));
+static_assert(std::size(travel_weights) == 9*(8*24 + 6*24*24 + 24*12) + 7*24 + 12);
+static_assert(std::is_sorted(std::begin(scenery_stills), std::end(scenery_stills)));
+static_assert(std::size(resolution_weights) == 9*(8*24 + 6*24*24 + 24*36) + 7*24 + 36);
 constexpr int features = remaster_channels;
 static_assert(features == 16 || features == 24);
 constexpr int groups = features/4;
 static_assert(std::size(remaster_weights) == 9*(4*features + 4*features*features + 12*features) +
                                                 5*features + 12);
+
+// Keep the palette indices' original RGB pattern intact until this pass.
+// The still model uses local luminance variation in place of movie motion.
+constexpr Layer still_input{"features", {"source"}, R"glsl(
+    vec4 hook() {
+        vec3 rgb = source_texOff(ivec2(0)).rgb;
+        float mean = 0.0;
+        for (int j=-1; j<=1; ++j)
+            for (int i=-1; i<=1; ++i)
+                mean += luma(source_texOff(ivec2(i,j)).rgb) / 9.0;
+        return vec4((rgb * 255.0 - 128.0) / 32.0, (luma(rgb)-mean)*(255.0/32.0));
+    })glsl"};
+
+// Limit the correction to the local color range. In particular a solid
+// patch stays exactly solid regardless of the model's subpixel biases.
+constexpr Layer still_reconstruct{"result", {"source","redPlane","greenPlane","bluePlane"}, R"glsl(
+    vec4 hook() {
+        ivec2 p = ivec2(gl_FragCoord.xy);
+        int i = 2 * (p.y & 1) + (p.x & 1);
+        vec3 delta = vec3(texelFetch(redPlane, p/2, 0)[i], texelFetch(greenPlane, p/2, 0)[i],
+                          texelFetch(bluePlane, p/2, 0)[i]) * (32.0 / 255.0);
+        vec3 lo = vec3(1), hi = vec3(0);
+        for (int j=-1; j<=1; ++j) {
+            for (int k=-1; k<=1; ++k) {
+                ivec2 q = clamp(p/2+ivec2(k,j), ivec2(0), textureSize(source,0)-1);
+                vec3 rgb = texelFetch(source,q,0).rgb;
+                lo = min(lo, rgb);
+                hi = max(hi, rgb);
+            }
+        }
+        vec4 original = texture(source,uv);
+        return vec4(clamp(original.rgb + clamp(delta,-0.16,0.16), lo, hi), original.a);
+    })glsl"};
 
 constexpr Layer temporal_input{"features", {"source", "previous"}, R"glsl(
     vec4 hook() {
@@ -84,26 +128,44 @@ constexpr Layer reconstruct{"result", {"source", "redPlane", "greenPlane", "blue
         return vec4(pixel.rgb + delta * (32.0 / 255.0), pixel.a);
     })glsl"};
 
-// A flat patch can still have a repeating 2x2 pattern from the first
-// decoder. Compare block means so those phases cannot signal an edge.
-constexpr Layer resolution_guide{"guide", {"source"}, R"glsl(
-    vec3 block(ivec2 index) {
-        ivec2 size = textureSize(source,0) / 2;
-        vec2 pos = vec2(clamp(index, ivec2(0), size-1)) + 0.5;
-        return texture(source, pos/vec2(size)).rgb;
+// Work on the disc grid. At each texel center, linear sampling of the 2x
+// guide averages its four subpixels. The original supplies a fixed reference
+// for the 2x portrait and motion corrections, as it did during training.
+constexpr Layer resolution_anchor{"anchor", {"source","guide"}, R"glsl(
+    uniform bool travel;
+
+    // On broad gradients the original 4x4 codebook cells are still visible
+    // even at low weight. Estimate the anchor from the travel guide alone.
+    // Drop dissimilar samples and protect thin lines at their own scale.
+    vec4 travelAnchor(vec3 center) {
+        vec2 stepUV = 3.25 / vec2(textureSize(guide,0));
+        vec3 sum = vec3(0.0);
+        float total = 1.0, span = 0.0;
+        for (int j=-2; j<=2; ++j) {
+            for (int i=-2; i<=2; ++i) {
+                if (i == 0 && j == 0) continue;
+                vec3 d = texture(guide,uv+vec2(i,j)*stepUV).rgb - center;
+                float r = dot(d,d) * 154.0;
+                float w = 1.0 / ((1.0 + r*r)*(1.0+0.12*float(i*i+j*j)));
+                sum += w*d;
+                total += w;
+                if (abs(i)<=1 && abs(j)<=1) span = max(span,abs(luma(d)));
+            }
+        }
+        float edge = smoothstep(0.025,0.095,span);
+        return vec4(center + mix(0.86,0.05,edge)*sum/total, edge);
     }
+
     vec4 hook() {
-        ivec2 p = ivec2(gl_FragCoord.xy) / 2;
-        vec4 pixel = source_texOff(ivec2(0));
-        vec3 mean = block(p);
-        vec3 dx = max(abs(block(p+ivec2(1,0))-mean), abs(block(p-ivec2(1,0))-mean));
-        vec3 dy = max(abs(block(p+ivec2(0,1))-mean), abs(block(p-ivec2(0,1))-mean));
-        float confidence = smoothstep(1.0, 9.0, luma(max(dx,dy))*255.0);
-        return vec4(mix(mean, pixel.rgb, confidence), pixel.a);
+        vec3 a = source_texOff(ivec2(0)).rgb;
+        vec3 b = texture(guide,uv).rgb;
+        if (travel) return travelAnchor(b);
+        vec3 dx = abs(source_texOff(ivec2(-1,0)).rgb - a) + abs(source_texOff(ivec2(1,0)).rgb - a);
+        vec3 dy = abs(source_texOff(ivec2(0,-1)).rgb - a) + abs(source_texOff(ivec2(0,1)).rgb - a);
+        float contrast = smoothstep(0.0, 9.0, luma(dx+dy)*255.0);
+        return vec4(mix(a, b, 0.79), contrast);
     })glsl"};
 
-// The last network works on the completed 2x image, including the aligned
-// portrait. Its four input channels are independent of absolute brightness.
 constexpr Layer resolution_input{"features", {"source"}, R"glsl(
     float Y(ivec2 d) { return luma(source_texOff(d).rgb); }
     vec4 hook() {
@@ -111,22 +173,108 @@ constexpr Layer resolution_input{"features", {"source"}, R"glsl(
         return (Y(ivec2(0)) - adjacent) * (255.0/32.0);
     })glsl"};
 
-// Nine luminance residuals in row order and a shared RGB chroma correction.
-// Bound the average correction as a group to keep broad tones anchored.
-constexpr Layer resolution_output{"result", {"source","phaseA","phaseB","phaseC"}, R"glsl(
+// Keep the original Cinepak grid intact for the travel model. Four luma
+// gradients are supplied by resolution_input. The other features describe
+// RGB contrast over two pixels and whether the 2x2 cell contains detail.
+constexpr Layer travel_input{"detail", {"source"}, R"glsl(
+    vec4 hook() {
+        vec3 c = source_texOff(ivec2(0)).rgb;
+        vec3 avg = 0.25 * (source_texOff(ivec2(-2,0)).rgb + source_texOff(ivec2(2,0)).rgb
+                         + source_texOff(ivec2(0,-2)).rgb + source_texOff(ivec2(0,2)).rgb);
+        ivec2 d = ivec2(1) - 2 * (ivec2(gl_FragCoord.xy) & 1);
+        bool fine = c != source_texOff(ivec2(d.x,0)).rgb || c != source_texOff(ivec2(0,d.y)).rgb
+                 || c != source_texOff(d).rgb;
+        return vec4((c-avg)*(255.0/32.0), float(fine));
+    })glsl"};
+
+constexpr Layer resolution_guide{"detail", {"guide","features"}, R"glsl(
+    float Y(ivec2 p) { return luma(texelFetch(guide, p, 0).rgb); }
+    vec4 hook() {
+        ivec2 p = ivec2(gl_FragCoord.xy) * 2;
+        vec4 fine = vec4(Y(p), Y(p+ivec2(1,0)), Y(p+ivec2(0,1)), Y(p+ivec2(1,1)));
+        vec4 d = abs(features_texOff(ivec2(0))) * 32.0;
+        float rangeY = max(max(d.x,d.y),max(d.z,d.w));
+        // Suppress the repeating 2x pattern on nearly uniform surfaces.
+        return (fine - dot(fine,vec4(0.25))) * (255.0/32.0)
+             * smoothstep(0.5, 6.5, rangeY);
+    })glsl"};
+
+// Nine RGBA planes contain the 36 row-major brightness offsets. Keep color
+// and opacity on the existing interpolated 2x path.
+constexpr Layer resolution_output{"result", {"source","guide","disc","p0","p1","p2","p3","p4","p5","p6","p7","p8"}, R"glsl(
+    uniform bool artwork;
+    uniform bool scenery;
+
+    // Measure contrast in the undithered guide. Raw palette dots alone
+    // must not trigger detail on walls, faces or the studio floor.
+    vec3 paletteFinish(vec3 center, float estimate, vec3 anchor) {
+        vec2 stepUV = 1.85 / vec2(textureSize(guide,0));
+        vec3 sum = vec3(0.0);
+        float total = 1.0, span = 0.0;
+        for (int j=-1; j<=1; ++j) {
+            for (int i=-1; i<=1; ++i) {
+                if (i == 0 && j == 0) continue;
+                vec3 diff = texture(guide,uv+vec2(i,j)*stepUV).rgb - center;
+                float r = dot(diff,diff) * 148.0;
+                float w = 1.0 / (1.0 + r*r);
+                sum += w*diff;
+                total += w;
+                span = max(span,abs(luma(diff)));
+            }
+        }
+        // Average similar colors on flat areas and allow at most 7.4
+        // brightness levels of the 6x prediction at a supported edge.
+        float edge = smoothstep(0.025,0.15,span);
+        vec3 smoothRGB = center + (0.90-0.64*edge)*sum/total;
+        float delta = clamp(estimate-luma(center),-0.072,0.072);
+        vec3 result = smoothRGB + delta*(0.40*edge);
+        if (!scenery) return result;
+
+        // Compare on the disc grid. Blending raw pixels directly into the
+        // final picture would blur the new subpixel edges. Correct displaced
+        // strokes mostly in luma, leaving palette dots out of flat areas.
+        vec3 residual = texture(disc,uv).rgb - anchor;
+        float support = smoothstep(0.020,0.105,span);
+        float fine = luma(center - anchor);
+        float detail = fine * inversesqrt(1.0+144.0*fine*fine);
+        vec3 correction = mix(vec3(luma(residual)),residual,0.22);
+        return result + support * (0.82*correction + 0.45*detail - 0.18*sum/total);
+    }
+    vec4 offsets(ivec2 p, int index) {
+        if (index == 0) return texelFetch(p0,p,0);
+        if (index == 1) return texelFetch(p1,p,0);
+        if (index == 2) return texelFetch(p2,p,0);
+        if (index == 3) return texelFetch(p3,p,0);
+        if (index == 4) return texelFetch(p4,p,0);
+        if (index == 5) return texelFetch(p5,p,0);
+        if (index == 6) return texelFetch(p6,p,0);
+        if (index == 7) return texelFetch(p7,p,0);
+        return texelFetch(p8,p,0);
+    }
     vec4 hook() {
         ivec2 p = ivec2(gl_FragCoord.xy);
-        vec4 a = texelFetch(phaseA, p/3, 0);
-        vec4 b = texelFetch(phaseB, p/3, 0);
-        float last = texelFetch(phaseC, p/3, 0).r;
-        int i = 3*(p.y%3) + p.x%3;
-        float value = i < 4 ? a[i] : i < 8 ? b[i-4] : last;
-        float mean = (dot(a+b, vec4(1.0)) + last)/9.0;
-        float y = value - mean + clamp(mean,-0.25,0.25);
-        vec3 chroma = texture(phaseC, uv).gba;
-        chroma = clamp(chroma-luma(chroma), -0.25, 0.25);
-        vec4 base = texture(source, uv);
-        return vec4(base.rgb + (clamp(y,-1.5,1.5) + chroma)*(32.0/255.0), base.a);
+        int phase = 6*(p.y%6) + p.x%6;
+        float delta = offsets(p/6,phase/4)[phase%4];
+        vec4 anchor = texture(source,uv);
+        vec4 base = texture(guide,uv);
+        float y = luma(anchor.rgb) + clamp(delta,-2.0,2.0) * (32.0/255.0);
+        if (artwork) return vec4(paletteFinish(base.rgb, y, anchor.rgb), base.a);
+        // A uniform source should not inherit the 2x guide's color pattern.
+        base.rgb = mix(anchor.rgb, base.rgb, anchor.a);
+        // Limit extreme changes near highlights and silhouettes smoothly.
+        float change = y - luma(base.rgb);
+        vec3 rgb = base.rgb + change * inversesqrt(1.0 + 25.0*change*change);
+        if (scenery) {
+            // A moving Cinepak shot needs less anchoring than a photograph.
+            // Avoid copying the 2x2 codec grid into the restored picture.
+            vec2 d = 2.0 / vec2(textureSize(guide,0));
+            float dx = luma(texture(guide,uv+vec2(d.x,0)).rgb - texture(guide,uv-vec2(d.x,0)).rgb);
+            float dy = luma(texture(guide,uv+vec2(0,d.y)).rgb - texture(guide,uv-vec2(0,d.y)).rgb);
+            float edge = smoothstep(0.055,0.27,length(vec2(dx,dy)));
+            float fine = luma(base.rgb - anchor.rgb);
+            rgb += edge * (0.6*luma(texture(disc,uv).rgb - anchor.rgb) + 0.35*clamp(fine,-0.05,0.05));
+        }
+        return vec4(rgb, base.a);
     })glsl"};
 
 // Blend only similar regions. Motion and newly uncovered edges decay
@@ -237,6 +385,9 @@ constexpr Layer refine{"refined", {"result", "contours", "placement", "source", 
 
 #include "photographic_finish.inc"
 #include "face_detail.inc"
+#include "small_portrait.inc"
+#include "character.inc"
+#include "character_redraw.inc"
 
 // Compute up to three RGBA feature maps per pass. Each kernel sees the
 // same texels in the same order as in the single-output implementation.
@@ -340,7 +491,7 @@ struct VideoFilter::Network {
         OPENGL(GetShaderiv); OPENGL(GetShaderInfoLog); OPENGL(DeleteShader);
         OPENGL(CreateProgram); OPENGL(AttachShader); OPENGL(LinkProgram); OPENGL(UseProgram);
         OPENGL(GetProgramiv); OPENGL(GetProgramInfoLog); OPENGL(GetUniformLocation); OPENGL(Uniform1i);
-        OPENGL(Uniform4fv); OPENGL(UniformMatrix4fv);
+        OPENGL(Uniform1f); OPENGL(Uniform4fv); OPENGL(UniformMatrix4fv);
         OPENGL(GenVertexArrays); OPENGL(BindVertexArray); OPENGL(GenFramebuffers);
         OPENGL(BindFramebuffer); OPENGL(FramebufferTexture2D); OPENGL(CheckFramebufferStatus);
         OPENGL(GenTextures); OPENGL(BindTexture); OPENGL(ActiveTexture); OPENGL(TexParameteri);
@@ -354,22 +505,30 @@ struct VideoFilter::Network {
         std::array<GLuint, outputs_per_pass-1> extra{};
         int batch = 1;
         std::array<GLuint, std::tuple_size_v<Bank>> inputs{};
-        GLint bias_location = -1, pose_location = -1;
+        GLint bias_location = -1, pose_location = -1, artwork_location = -1, scenery_location = -1;
+        GLint travel_location = -1;
         const float* bias = nullptr;
         int channel = 0;
     };
     // The two movie filters share a portrait model. Stills have separate history.
     std::shared_ptr<Network> portrait;
+    std::unique_ptr<Network> small_portrait;
+    std::unique_ptr<Network> travel;
+    bool travel_unavailable = false;
+    std::unique_ptr<Network> character;
+    bool character_unavailable = false;
+    std::unique_ptr<CharacterRedraw> redraw;
+    PortraitCrop crop;
     VideoFrame face_input, face_output;
     std::vector<int> contrast_rows;
-    bool face_applied = false;
+    bool face_applied = false, small_applied = false;
     std::vector<Pass> pipeline;
     std::map<std::string, GLuint> textures;
-    GLuint source = 0, result = 0, previous = 0;
+    GLuint source = 0, result = 0, previous = 0, guide = 0;
     GLuint feedback = 0, settled = 0;
     GLuint luminance = 0, refined = 0;
     bool aligned = false;
-    bool have_history = false, flip = false;
+    bool have_history = false, flip = false, consecutive = false;
     double last_seconds = 0;
     int width = 0, height = 0;
 
@@ -395,17 +554,39 @@ struct VideoFilter::Network {
         return id;
     }
 
+    std::string renderer_name;
     int output_scale = 2;
-    enum class Model { ai, movie, face, artwork, resolution };
+    enum class Model { ai, movie, face, artwork, scenery, travel, resolution, small, character_detail };
 
     void initialize(Model model)
     {
         const bool remastered = model != Model::ai;
         const bool faces = model == Model::face;
-        const bool still = model == Model::artwork;
+        const bool scenery = model == Model::scenery;
+        const bool still = model == Model::artwork || scenery;
         const bool resolution = model == Model::resolution;
+        const bool journey = model == Model::travel;
+        const bool small = model == Model::small;
         RestoreContext restore;
-        window.reset(SDL_CreateWindow("Video processing", 1, 1,
+        // On a Windows desktop with monitors attached to different cards,
+        // request the chosen adapter's display when creating the GL surface.
+        // The visible player stays on the user's own monitor.
+        const auto display = graphics_output();
+        if (display) {
+            const auto props = SDL_CreateProperties();
+            if (props) {
+                SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 1);
+                SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 1);
+                SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, display->x);
+                SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, display->y);
+                SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+                SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_OPENGL_BOOLEAN, true);
+                SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
+                window.reset(SDL_CreateWindowWithProperties(props));
+                SDL_DestroyProperties(props);
+            }
+        }
+        if (!window) window.reset(SDL_CreateWindow("Video processing", 1, 1,
             SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN | SDL_WINDOW_NOT_FOCUSABLE));
         if (!window) throw std::runtime_error(SDL_GetError());
         context.reset(SDL_GL_CreateContext(window.get()));
@@ -446,11 +627,64 @@ struct VideoFilter::Network {
                 gl->Uniform1i(gl->GetUniformLocation(pass.program, layer.inputs[j]), j);
             }
         };
-        if (remastered) {
-            if (resolution) {
-                output_scale = 3;
+        if (model == Model::character_detail) {
+            output_scale = 1;
+            add(character_detail);
+            auto& pass = pipeline.back();
+            const auto location = [&](const char* name) { return gl->GetUniformLocation(pass.program, name); };
+            pass.pose_location = location("pose[0]");
+            const float* second = character_weights + 33*20;
+            const float* readout = second + 21*12;
+            gl->Uniform4fv(location("firstBias[0]"), 5, character_weights);
+            gl->UniformMatrix4fv(location("firstKernel[0]"), 40, GL_FALSE, character_weights+20);
+            gl->Uniform4fv(location("secondBias[0]"), 3, second);
+            gl->UniformMatrix4fv(location("secondKernel[0]"), 15, GL_FALSE, second+12);
+            gl->Uniform4fv(location("readout[0]"), 3, readout);
+            gl->Uniform1f(location("offsetY"), readout[12]);
+            // Retain the original character pass on a GPU with a smaller
+            // shader budget or if the optional model file is unavailable.
+            try {
+                redraw = std::make_unique<CharacterRedraw>();
+                redraw->flow = texture("flowMap");
+                redraw->fine = texture("fineMap");
+                redraw->mid = texture("midMap");
+                redraw->cast_fine = texture("castFine");
+                redraw->cast_mid = texture("castMid");
+                add(redraw_material);
+                const auto program = pipeline.back().program;
+                pipeline.back().pose_location = gl->GetUniformLocation(program, "pose[0]");
+                redraw->load(*gl, program);
+                refined = pipeline.back().target;
+                SDL_Log("Character redraw ready, %zu frame signatures", redraw->motion.size());
+            } catch (const std::runtime_error& error) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Keeping character detail: %s", error.what());
+                redraw.reset();
+                pipeline.resize(1);
+                for (auto name : {"flowMap","fineMap","midMap","castFine","castMid","refined"})
+                    textures.erase(name);
+                gl->GetError();
+            }
+        } else if (remastered) {
+            if (small) {
+                output_scale = 4;
+                add(small_colors);
+                add({"edges", {"source"}, resolution_input.shader});
+                add(small_position);
+                auto& pose = pipeline.back();
+                pose.pose_location = gl->GetUniformLocation(pose.program, "pose[0]");
+            } else if (resolution) {
+                output_scale = 6;
+                guide = texture("guide");
+                add(resolution_anchor);
+                pipeline.back().travel_location = gl->GetUniformLocation(pipeline.back().program, "travel");
+                add(resolution_input, {"anchor"});
                 add(resolution_guide);
-                add(resolution_input, {"guide"});
+            } else if (journey) {
+                previous = texture("previous");
+                add(resolution_input);
+                add(travel_input);
+            } else if (still) {
+                add(still_input);
             } else {
                 previous = texture("previous");
                 add(temporal_input);
@@ -491,32 +725,52 @@ struct VideoFilter::Network {
                     }
                 }
             };
-            const float* params = resolution ? resolution_weights :
-                                  faces ? face_weights : still ? still_weights : remaster_weights;
+            const float* params = journey ? travel_weights : small ? small_portrait_weights :
+                                  resolution ? resolution_weights : faces ? face_weights :
+                                  scenery ? scenery_weights : still ? still_weights : remaster_weights;
             Bank banks[] = {{"features"}, {"a0","a1","a2","a3","a4","a5"},
                             {"b0","b1","b2","b3","b4","b5"}, {"redPlane","greenPlane","bluePlane"}};
-            const int blocks = faces || still || resolution ? 6 : groups;
+            const int blocks = small ? 8 : (faces || still || resolution || journey) ? 6 : groups;
+            if (small) {
+                banks[0] = {"features","edges","positionMap"};
+                banks[1][6] = "a6"; banks[1][7] = "a7";
+                banks[2][6] = "b6"; banks[2][7] = "b7";
+                banks[3] = {"y0","y1","y2","y3","cr","cb"};
+            }
             if (faces) banks[0][1] = "geometryMap";
-            if (resolution) banks[3] = {"phaseA","phaseB","phaseC"};
+            if (resolution || journey) banks[0][1] = "detail";
+            if (resolution) {
+                banks[3] = {"p0","p1","p2","p3","p4","p5","p6","p7","p8"};
+            }
             for (int j = blocks; j < int(banks[1].size()); ++j) banks[1][j] = banks[2][j] = nullptr;
             // Alternate two banks of scratch textures. Never sample the
             // render target of the pass currently being drawn.
-            const int last = faces ? 7 : 5;
+            const int last = small ? 10 : (faces || resolution || journey) ? 7 : 5;
             for (int i = 0; i <= last; ++i) {
                 const auto& inputs = banks[i == 0 ? 0 : 2 - i%2];
                 const auto& outputs = banks[i == last ? 3 : 1 + i%2];
-                const int dilation = faces && (i == 3 || i == 4) ? 2 : 1;
+                const bool wide = (faces && (i == 3 || i == 4)) || (small && (i == 4 || i == 6));
+                const int dilation = wide ? 2 : 1;
                 convolve(inputs, outputs, params, i == last, dilation, faces && i == 0);
             }
-            if (resolution) {
-                add(resolution_output, {"guide"});
+            if (small) {
+                add(small_output);
+            } else if (resolution) {
+                add(resolution_output, {"anchor","guide","source"});
+                pipeline.back().artwork_location = gl->GetUniformLocation(pipeline.back().program, "artwork");
+                pipeline.back().scenery_location = gl->GetUniformLocation(pipeline.back().program, "scenery");
+            } else if (still) {
+                add(still_reconstruct);
             } else {
                 add(reconstruct);
-                if (!still && (faces || stabilize_output)) {
+                if (journey || faces || stabilize_output) {
                     feedback = texture("history");
                     add(stabilize);
                     settled = pipeline.back().target;
                 }
+            }
+            // The travel network already predicts the entire 2x guide.
+            if (model == Model::movie || faces) {
                 // Refine only the displayed image. Keep the unsharpened history
                 // for temporal blending, and reuse the now idle scratch banks.
                 const char* base = settled ? "settled" : "result";
@@ -561,18 +815,24 @@ struct VideoFilter::Network {
         result = textures.at("result");
         gl->DeleteShader(vertex);
         if (gl->GetError() != GL_NO_ERROR) throw std::runtime_error("Could not initialize the upscaler");
-        SDL_Log("%s on %s", resolution ? "3x detail reconstruction" :
-                faces ? "Face detail" : still ? "Still restoration" :
+        if (const auto* name = gl->GetString(GL_RENDERER))
+            renderer_name = reinterpret_cast<const char*>(name);
+        SDL_Log("%s on %s", model == Model::character_detail ? "Character restoration" :
+                journey ? "Travel movie restoration" :
+                small ? "Small portrait restoration" :
+                resolution ? "6x source-guided reconstruction" :
+                faces ? "Face detail" : scenery ? "Scenery restoration" : still ? "Still restoration" :
                 remastered ? "Neural Restoration" : "Smart Upscale (FSRCNNX 2x)",
-                reinterpret_cast<const char*>(gl->GetString(GL_RENDERER)));
+                renderer_name.c_str());
     }
 
     void allocate(int w, int h)
     {
         for (const auto& [name, id] : textures) {
+            if (redraw && redraw->fixed_texture(id)) continue;
             const bool high = id == result || id == feedback || id == settled || id == refined;
-            const int scale = high ? output_scale : 1;
-            const auto format = id == source || id == previous || high ? GL_RGBA8 : GL_RGBA16F;
+            const int scale = high ? output_scale : id == guide ? 2 : 1;
+            const auto format = id == source || id == previous || id == guide || high ? GL_RGBA8 : GL_RGBA16F;
             gl->BindTexture(GL_TEXTURE_2D, id);
             gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -610,7 +870,9 @@ struct VideoFilter::Network {
         return cut;
     }
 
-    void process(const VideoFrame& input, VideoFrame& output, const Face* face = nullptr, bool detail = true)
+    void process(const VideoFrame& input, VideoFrame& output, const Face* face = nullptr,
+                 Finish finish = Finish::standard, const VideoFrame* restored = nullptr,
+                 std::uint64_t character_key = 0)
     {
         RestoreContext restore;
         if (!SDL_GL_MakeCurrent(window.get(), context.get())) throw std::runtime_error(SDL_GetError());
@@ -618,7 +880,7 @@ struct VideoFilter::Network {
         if (resize) allocate(input.width, input.height);
         const GLuint current = flip ? previous : source;
         const double gap = input.seconds - last_seconds;
-        bool consecutive = have_history && !resize && gap > 0 && gap < 0.1;
+        consecutive = have_history && !resize && gap > 0 && gap < 0.1;
         if ((previous || portrait) && shot_change(input, consecutive)) consecutive = false;
         if (portrait && !consecutive) portrait->have_history = false;
         const GLuint history = consecutive ? (flip ? source : previous) : current;
@@ -626,12 +888,19 @@ struct VideoFilter::Network {
         gl->ActiveTexture(GL_TEXTURE0);
         gl->BindTexture(GL_TEXTURE_2D, current);
         gl->TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, input.rgba.data());
+        if (guide) {
+            if (!restored || restored->width != 2*width || restored->height != 2*height)
+                throw std::runtime_error("Missing or mismatched 2x reconstruction guide");
+            gl->BindTexture(GL_TEXTURE_2D, guide);
+            gl->TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 2*width, 2*height,
+                              GL_RGBA, GL_UNSIGNED_BYTE, restored->rgba.data());
+        }
         gl->Viewport(0, 0, width, height);
         constexpr GLenum attachments[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2};
         int active = 1;
         for (const auto& pass : pipeline) {
             if (pass.target == luminance) {
-                if (!detail) break; // The shared portrait model is serving Smart Upscale.
+                if (finish == Finish::smart) break;
                 gl->Viewport(0, 0, width, height);
             }
             if (pass.target == result || pass.target == refined) gl->Viewport(0, 0, output.width, output.height);
@@ -646,6 +915,13 @@ struct VideoFilter::Network {
             if (resize && gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
                 throw std::runtime_error("Floating-point render targets unavailable");
             gl->UseProgram(pass.program);
+            if (redraw && pass.target == refined) redraw->bind(*gl, character_key, face->actor);
+            if (pass.artwork_location >= 0)
+                gl->Uniform1i(pass.artwork_location, finish == Finish::artwork || finish == Finish::backdrop);
+            if (pass.travel_location >= 0)
+                gl->Uniform1i(pass.travel_location, finish == Finish::travel);
+            if (pass.scenery_location >= 0)
+                gl->Uniform1i(pass.scenery_location, finish == Finish::backdrop || finish == Finish::exterior);
             if (pass.pose_location >= 0) {
                 // Both passes evaluate the same face-relative coordinates.
                 // Pass zero confidence for stills or shots with no known face.
@@ -693,6 +969,90 @@ struct VideoFilter::Network {
         }
     }
 
+    bool restore_travel(const VideoFrame& input, VideoFrame& output)
+    {
+        if (travel_unavailable) return false;
+        try {
+            if (!travel) {
+                travel = std::make_unique<Network>();
+                travel->initialize(Model::travel);
+            }
+            travel->process(input, output);
+            have_history = face_applied = false;
+            if (portrait) portrait->have_history = false;
+            return true;
+        } catch (const std::runtime_error& error) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Keeping the exterior movie filter: %s", error.what());
+            travel.reset();
+            travel_unavailable = true;
+            return false;
+        }
+    }
+
+    void prepare_small_portrait()
+    {
+        try {
+            auto model = std::make_unique<Network>();
+            model->initialize(Model::small);
+            small_portrait = std::move(model);
+        } catch (const std::runtime_error& error) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Small portrait restoration unavailable: %s", error.what());
+        }
+    }
+
+    bool restore_small_portrait(const VideoFrame& input, VideoFrame& output, const Face& face)
+    {
+        if (!small_portrait || face.spacing >= small_portrait_limit) return false;
+        try {
+            const Face local = crop.prepare(input, face);
+            small_portrait->process(crop.input, crop.output, &local);
+            crop.blend(output, face);
+            return true;
+        } catch (const std::runtime_error& error) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Keeping ordinary face detail: %s", error.what());
+            small_portrait.reset();
+            return false;
+        }
+    }
+
+    // Faces can first become trackable halfway through a shot. Compile the
+    // character shaders and read their data before starting the audio clock.
+    void prepare_character()
+    {
+        if (character || character_unavailable) return;
+        try {
+            character = std::make_unique<Network>();
+            character->initialize(Model::character_detail);
+        } catch (const std::runtime_error& error) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Keeping 6x portrait restoration: %s", error.what());
+            character.reset();
+            character_unavailable = true;
+        }
+    }
+
+    // A missing model or a failed transfer must leave the entire 6x frame
+    // available. Neither the source nor the history is a render target.
+    bool restore_character(const VideoFrame& image, VideoFrame& display, const Face& subject,
+                           std::uint64_t key, bool* redrawn = nullptr)
+    {
+        if (!character || subject.spacing < 10.f || subject.strength <= .24f)
+            return false;
+        try {
+            display.width = image.width;
+            display.height = image.height;
+            display.seconds = image.seconds;
+            display.rgba.resize(image.rgba.size());
+            character->process(image, display, &subject, Finish::standard, nullptr, key);
+            if (redrawn) *redrawn = bool(character->redraw);
+            return true;
+        } catch (const std::runtime_error& error) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Keeping 6x portrait restoration: %s", error.what());
+            character.reset();
+            character_unavailable = true;
+            return false;
+        }
+    }
+
     void prepare_portrait()
     {
         try {
@@ -716,7 +1076,7 @@ struct VideoFilter::Network {
         face_output.width = face_output.height = 256;
         face_output.rgba.resize(256*256*4);
         try {
-            portrait->process(face_input, face_output, face, detail);
+            portrait->process(face_input, face_output, face, detail ? Finish::standard : Finish::smart);
             if (!detail) face_contrast(face_output, *face, contrast_rows);
             merge_face(output, face_output, *face, detail);
             face_applied = true;
@@ -729,6 +1089,13 @@ struct VideoFilter::Network {
 
 VideoFilter::VideoFilter() = default;
 VideoFilter::~VideoFilter() = default;
+
+std::string_view VideoFilter::renderer_name() const
+{
+    const auto& active = mode_ == VideoMode::remastered ? remaster_ : network_;
+    if (!neural() || !active) return {};
+    return active->renderer_name;
+}
 
 void VideoFilter::fallback(const char* reason)
 {
@@ -745,18 +1112,44 @@ void VideoFilter::fallback(const char* reason)
 
 void VideoFilter::reset_history()
 {
+    character_applied_ = false;
+    redraw_applied_ = false;
+    previous_disc_.rgba.clear();
     for (auto* movie : {network_.get(), remaster_.get()}) {
         if (!movie) continue;
         movie->have_history = false;
         movie->face_applied = false;
+        movie->small_applied = false;
+        if (movie->travel) movie->travel->have_history = false;
         if (movie->portrait) movie->portrait->have_history = false;
     }
+}
+
+std::array<VideoFilter::Subject, 2> VideoFilter::subjects(const VideoFrame& input, bool still)
+{
+    const auto key = face_signature(input);
+    const auto main = still ? locate_face(key, still_faces) : locate_face(key, face_entries);
+    const auto small = locate_face(key, small_faces);
+    const auto subject = [](const auto& face) {
+        return face ? Subject{face->x, face->y, face->spacing} : Subject{};
+    };
+    return {subject(main), subject(small)};
 }
 
 bool VideoFilter::face_applied() const
 {
     const auto& movie = mode_ == VideoMode::remastered ? remaster_ : network_;
     return neural() && movie && movie->face_applied;
+}
+
+bool VideoFilter::small_portrait_applied() const
+{
+    return mode_ == VideoMode::remastered && remaster_ && remaster_->small_applied;
+}
+
+bool VideoFilter::travel_applied() const
+{
+    return mode_ == VideoMode::remastered && remaster_ && remaster_->travel && remaster_->travel->have_history;
 }
 
 bool VideoFilter::face_unavailable() const
@@ -780,6 +1173,10 @@ void VideoFilter::select(VideoMode mode)
         const auto& other = remastered ? network_ : remaster_;
         if (other && other->portrait) selected->portrait = other->portrait;
         else selected->prepare_portrait();
+        if (remastered) {
+            selected->prepare_small_portrait();
+            selected->prepare_character();
+        }
 #endif
     } catch (const std::runtime_error& error) {
         fallback(error.what());
@@ -789,7 +1186,7 @@ void VideoFilter::select(VideoMode mode)
 // A stateless decoder shared by movies and stills. The original networks
 // and their history remain at 2x. Larger external files keep that result
 // so the output stays within the artwork cache and texture size limits.
-void VideoFilter::resolve(VideoFrame& image)
+void VideoFilter::resolve(const VideoFrame& source, VideoFrame& image, Finish finish)
 {
     if (resolution_unavailable_ || image.width > 1280 || image.height > 960) return;
     try {
@@ -801,7 +1198,7 @@ void VideoFilter::resolve(VideoFrame& image)
         resolved_.height = 3*image.height;
         resolved_.seconds = image.seconds;
         resolved_.rgba.resize(9*image.rgba.size());
-        resolution_->process(image, resolved_);
+        resolution_->process(source, resolved_, nullptr, finish, &image);
         std::swap(image, resolved_);
     } catch (const std::runtime_error& error) {
         SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Keeping 2x restoration: %s", error.what());
@@ -810,34 +1207,89 @@ void VideoFilter::resolve(VideoFrame& image)
     }
 }
 
+// The small face model expects movie colors. Use the clean 2x estimate
+// at the original pixel centers so palette dots do not become features.
+// Keep a quarter of the disc color and leave the original alpha intact.
+static void prepare_still_portrait(const VideoFrame& input, const VideoFrame& guide, VideoFrame& target)
+{
+    target = input;
+    const int stride = 4*guide.width;
+    for (int y = 0; y < input.height; ++y) {
+        for (int x = 0; x < input.width; ++x) {
+            const auto* p = guide.rgba.data() + 8*(y*guide.width+x);
+            auto* dst = target.rgba.data() + 4*(y*input.width+x);
+            for (int c = 0; c < 3; ++c) {
+                const int sum = p[c]+p[c+4]+p[c+stride]+p[c+stride+4];
+                dst[c] = static_cast<std::uint8_t>((3*sum+4*dst[c]+8)/16);
+            }
+        }
+    }
+}
+
 bool VideoFilter::restore_still(const VideoFrame& input, VideoFrame& output, bool& portrait,
-                                bool full_resolution)
+                                bool full_resolution, const VideoFrame** before_detail)
 {
     portrait = false;
+    if (before_detail) *before_detail = nullptr;
     if (mode_ != VideoMode::remastered || still_unavailable_ ||
         input.width <= 0 || input.height <= 0 || input.width > 2048 || input.height > 2048 ||
         input.width*input.height > 1024*1024 || input.rgba.size() != std::size_t(input.width)*input.height*4)
         return false;
     try {
+        output.width = 2*input.width;
+        output.height = 2*input.height;
+        output.seconds = input.seconds;
+        output.rgba.resize(input.rgba.size()*4);
+        const auto key = face_signature(input);
+        // The small courtroom movies start with the exact RGB samples of
+        // their posters. Use the same track on both sides of that cut.
+        const auto inset = face_detail && full_resolution && input.height <= 80
+            ? locate_face(key, small_faces) : std::nullopt;
+        const auto pose = face_detail && !inset && !input.indexed
+            ? locate_face(key, still_faces) : std::nullopt;
+        // Only reviewed background layers use the scenery model. The same
+        // layer can be behind a movie, a portrait or a set of questions.
+        if (full_resolution && !pose && !inset && !input.indexed && !scenery_unavailable_ &&
+            std::binary_search(std::begin(scenery_stills), std::end(scenery_stills), key)) {
+            try {
+                if (!scenery_) {
+                    scenery_ = std::make_unique<Network>();
+                    scenery_->initialize(Network::Model::scenery);
+                }
+                scenery_->process(input, output);
+                resolve(input, output, Finish::backdrop);
+                return true;
+            } catch (const std::runtime_error& error) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Using regular still restoration: %s", error.what());
+                scenery_.reset();
+                scenery_unavailable_ = true;
+            }
+        }
         if (!still_) {
             still_ = std::make_unique<Network>();
             still_->initialize(Network::Model::artwork);
             if (!face_unavailable()) still_->prepare_portrait();
         }
-        output.width = 2*input.width;
-        output.height = 2*input.height;
-        output.seconds = input.seconds;
-        output.rgba.resize(input.rgba.size()*4);
         still_->have_history = false;
-        const auto& cleaned = denoised(input);
-        const auto pose = face_detail && still_->portrait ? locate_face(input, true) : std::nullopt;
-        const Face* face = pose ? &*pose : nullptr;
-        still_->process(cleaned, output, face);
-        if (face_detail) {
-            still_->enhance_face(cleaned, output, face, true);
+        still_->process(input, output);
+        const bool small = inset || (pose && pose->spacing < small_portrait_limit);
+        if (small) prepare_still_portrait(input, output, smoothed_);
+        if (pose) {
+            const auto& cleaned = small ? smoothed_ : denoised(input);
+            still_->enhance_face(cleaned, output, &*pose, true);
             portrait = still_->face_applied;
         }
-        if (full_resolution) resolve(output);
+        if (full_resolution) {
+            resolve(input, output, Finish::artwork);
+            if (small && output.width == 6*input.width &&
+                remaster_->restore_small_portrait(smoothed_, output, inset ? *inset : *pose))
+                portrait = true;
+            if (pose && portrait && output.width == 6*input.width &&
+                remaster_->restore_character(output, resolved_, *pose, key)) {
+                std::swap(output, resolved_);
+                if (before_detail) *before_detail = &resolved_;
+            }
+        }
         return true;
     } catch (const std::runtime_error& error) {
         SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Using local interpolation for artwork: %s", error.what());
@@ -847,16 +1299,103 @@ bool VideoFilter::restore_still(const VideoFrame& input, VideoFrame& output, boo
     }
 }
 
-void VideoFilter::upscale(const VideoFrame& input)
+// A little camera or tracker motion can change the prediction on a stationary
+// cheek. Use the stronger limit only inside the small portrait, and only for
+// identical 3x3 disc neighborhoods. History never supplies a replacement edge.
+static void stabilize_detail(const VideoFrame& input, const VideoFrame& previous,
+                             VideoFrame& image, const VideoFrame& history, const Face* face)
 {
-    const auto& cleaned = denoised(input);
+    static constexpr auto corrections = [](bool portrait) {
+        std::array<int, 511> table{};
+        const int cutoff = portrait ? 18 : 10;
+        for (int d = 1; d < cutoff; ++d) {
+            const int amount = portrait ? std::min({(3*d+2)/4, 6, cutoff-d})
+                                        : std::min({(d+1)/2, 2, cutoff-d});
+            table[255+d] = amount;
+            table[255-d] = -amount;
+        }
+        return table;
+    };
+    static constexpr auto ordinary = corrections(false);
+    static constexpr auto portrait = corrections(true);
+    const int w = input.width;
+    for (int y = 1; y+1 < input.height; ++y) {
+        for (int x = 1; x+1 < w; ++x) {
+            const int pos = 4*((y-1)*w+x-1);
+            const auto changed = [&](int row) {
+                return std::memcmp(input.rgba.data()+row, previous.rgba.data()+row, 3*4) != 0;
+            };
+            if (changed(pos) || changed(pos+4*w) || changed(pos+8*w)) continue;
+            const bool inside = face && std::abs(x-face->x) < 1.4f*face->spacing &&
+                                std::abs(y-face->y) < 1.6f*face->spacing;
+            const auto& correction = inside ? portrait : ordinary;
+            for (int v = 0; v < 6; ++v) {
+                const int start = 4*((6*y+v)*image.width+6*x);
+                auto* now = image.rgba.data()+start;
+                const auto* past = history.rgba.data()+start;
+                if (!std::memcmp(now, past, 6*4)) continue;
+                for (int i = 0; i < 6*4; i += 4)
+                    for (int j = i; j < i+3; ++j)
+                        now[j] += correction[255 + past[j] - now[j]];
+            }
+        }
+    }
+}
+
+const VideoFrame& VideoFilter::upscale(const VideoFrame& input, MovieKind kind)
+{
+    // The 8-bit courtroom insets use palette dithering throughout the clip.
+    // Filter each frame independently so seeking and holding a pose agree.
+    // Keep full-size movies and the animated logo on their usual path.
+    if (mode_ == VideoMode::remastered && input.indexed && input.height <= 80) {
+        bool portrait = false;
+        if (restore_still(input, output_, portrait)) {
+            reset_history();
+            remaster_->small_applied = portrait;
+            return output_;
+        }
+    }
     auto& movie = mode_ == VideoMode::remastered ? remaster_ : network_;
     // Match the original disc pixels once, before the scene and portrait passes.
-    const auto pose = face_detail && movie->portrait ? locate_face(input, false) : std::nullopt;
+    const bool match = face_detail && (movie->portrait || movie->small_portrait);
+    const auto key = match ? face_signature(input) : 0;
+    const auto pose = match && movie->portrait ? locate_face(key, face_entries) : std::nullopt;
     const Face* face = pose ? &*pose : nullptr;
-    movie->process(cleaned, output_, face);
-    if (face_detail) movie->enhance_face(cleaned, output_, face, mode_ == VideoMode::remastered);
-    if (mode_ == VideoMode::remastered) resolve(output_);
+    // Both face tracks take priority over a movie's scenery classification.
+    const bool remastered = mode_ == VideoMode::remastered;
+    const auto track = remastered && match && movie->small_portrait ? locate_face(key, small_faces) : std::nullopt;
+    const Face* subject = track ? &*track : face;
+    const bool travel = remastered && kind == MovieKind::travel && !subject && !input.indexed &&
+                        input.width == 256 && input.height == 192 && movie->restore_travel(input, output_);
+    if (!travel) {
+        if (movie->travel) movie->travel->have_history = false;
+        const auto& cleaned = denoised(input);
+        movie->process(cleaned, output_, face);
+        if (face_detail) movie->enhance_face(cleaned, output_, face, remastered);
+    }
+    if (remastered) {
+        movie->small_applied = false;
+        const bool exterior = kind != MovieKind::standard && !subject;
+        resolve(input, output_, travel ? Finish::travel : exterior ? Finish::exterior : Finish::standard);
+        if (output_.width == input.width*6) {
+            movie->small_applied = subject && movie->restore_small_portrait(input, output_, *subject);
+            const bool consecutive = travel ? movie->travel->consecutive : movie->consecutive;
+            if (consecutive && previous_disc_.rgba.size() == input.rgba.size() &&
+                previous_display_.width == output_.width && previous_display_.height == output_.height)
+                stabilize_detail(input, previous_disc_, output_, previous_display_, movie->small_applied ? subject : nullptr);
+            previous_disc_ = input;
+            // Ambiguous group shots can have a second face inside the
+            // shoulder area. Keep those, insets and untracked shots intact.
+            if (subject && !(track && pose) && input.height > 80 &&
+                movie->restore_character(output_, character_output_, *subject, key, &redraw_applied_)) {
+                character_applied_ = true;
+                return character_output_;
+            }
+        } else {
+            previous_disc_.rgba.clear();
+        }
+    }
+    return output_;
 }
 
 } // namespace cue

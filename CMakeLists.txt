@@ -21,6 +21,8 @@ endforeach()
 find_path(FLUIDSYNTH_INCLUDE_DIR fluidsynth.h HINTS "${FLUIDSYNTH_ROOT}/include" REQUIRED)
 find_library(FLUIDSYNTH_LIBRARY NAMES fluidsynth libfluidsynth-3 HINTS "${FLUIDSYNTH_ROOT}/lib" REQUIRED)
 include(cmake/GeneralUserGS.cmake)
+set(redraw_model "${PROJECT_SOURCE_DIR}/models/character-redraw.dat")
+configure_file("${redraw_model}" "${CMAKE_BINARY_DIR}/character-redraw.dat" COPYONLY)
 
 add_library(disc_image STATIC src/disc_image.cpp)
 target_include_directories(disc_image PUBLIC "${PROJECT_SOURCE_DIR}/src")
@@ -39,7 +41,8 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fsrcnnx.inc"
     DEPENDS "${embed_shader}" "${fsrcnnx}" VERBATIM)
 add_library(cue_runtime STATIC src/cue_movie.cpp src/quicktime_edits.cpp src/story_screen.cpp
     src/case_checkpoint.cpp src/courtroom_rules.cpp src/disc_paths.cpp
-    src/video_filter.cpp src/neural_upscale.cpp src/view_settings.cpp src/artwork.cpp
+    src/video_filter.cpp src/neural_upscale.cpp src/view_settings.cpp src/graphics_device.cpp src/artwork.cpp
+    src/scene_composite.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/fsrcnnx.inc")
 target_include_directories(cue_runtime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(cue_runtime SYSTEM PUBLIC "${FFMPEG_INCLUDE_DIR}")
@@ -60,6 +63,7 @@ target_include_directories(cue-play PRIVATE "${icons}")
 target_compile_definitions(cue-play PRIVATE IN1D_VERSION="${PROJECT_VERSION}")
 if(WIN32)
     enable_language(RC)
+    target_link_libraries(cue_runtime PRIVATE dxgi)
     set_target_properties(cue-play PROPERTIES OUTPUT_NAME "${PROJECT_NAME}")
     configure_file(packaging/windows.rc.in "${icons}/app.rc" @ONLY)
     target_sources(cue-play PRIVATE "${icons}/app.rc")

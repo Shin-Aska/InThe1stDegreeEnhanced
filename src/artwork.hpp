@@ -21,6 +21,7 @@ public:
     Artwork(ArtTexture texture, VideoFrame source, ArtKind kind)
         : original_(std::move(texture)), source_(std::move(source)), kind_(kind) {}
     SDL_Texture* get() const { return original_.get(); }
+    const VideoFrame& source() const { return source_; }
     SDL_Texture* operator->() const { return get(); }
     SDL_Texture& operator*() const { return *get(); }
     explicit operator bool() const { return bool(original_); }
@@ -42,11 +43,13 @@ struct ArtStats {
 class ArtRenderer {
 public:
     ArtRenderer(SDL_Renderer* renderer, VideoFilter& filter) : renderer_(renderer), filter_(filter) {}
-    SDL_Texture* texture(const Artwork& art);
+    SDL_Texture* texture(const Artwork& art, const Artwork* backdrop = nullptr, SDL_Point offset = {});
     bool draw(const Artwork& art, const SDL_FRect* source, const SDL_FRect& dest);
     void clear();
     const ArtStats& stats() const { return stats_; }
-    static constexpr std::size_t budget = 48 * 1024 * 1024;
+    // A 640x320 backdrop costs 28 MiB at 6x. Keep the witness and the
+    // question cutaway together so returning does not rebuild both layers.
+    static constexpr std::size_t budget = 96 * 1024 * 1024;
 
 private:
     struct Entry {

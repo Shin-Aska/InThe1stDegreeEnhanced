@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "artwork.hpp"
+#include "scene_composite.hpp"
 #include "sha256.hpp"
 
 #include <algorithm>
@@ -100,7 +101,7 @@ void ArtRenderer::clear()
     disabled_ = false;
 }
 
-SDL_Texture* ArtRenderer::texture(const Artwork& art)
+SDL_Texture* ArtRenderer::texture(const Artwork& art, const Artwork* backdrop, SDL_Point offset)
 {
     if (filter_.mode()!=VideoMode::remastered || disabled_ || !art) return art.get();
     const auto& input = art.source_;
@@ -112,13 +113,23 @@ SDL_Texture* ArtRenderer::texture(const Artwork& art)
     try {
         // Include the actual decoded palette colors and alpha in the key.
         // A resource ID by itself can occur on both discs or in two palettes.
-        if (art.digest_.empty()) {
+        const auto digest = [](const Artwork& layer) -> const std::string& {
+            if (!layer.digest_.empty()) return layer.digest_;
             Sha256 hash;
-            hash.update(std::as_bytes(std::span(input.rgba)));
-            art.digest_ = hash.hex_digest();
-        }
+            hash.update(std::as_bytes(std::span(layer.source_.rgba)));
+            return layer.digest_ = hash.hex_digest();
+        };
+        // A poster can be reused by itself or over different rooms. Keep
+        // the cached matte specific to the exact pairing and placement.
+        const bool pair = backdrop && *backdrop && backdrop->kind_==ArtKind::scene && art.kind_==ArtKind::scene;
+        const auto& original = digest(art);
+        std::string paired;
+        if (pair)
+            paired = original + digest(*backdrop) + "/" + std::to_string(backdrop->source_.width) +
+                     "/" + std::to_string(offset.x) + "/" + std::to_string(offset.y);
+        const auto& key = pair ? paired : original;
         const auto hit = std::find_if(cache_.begin(), cache_.end(), [&](const Entry& e) {
-            return e.width==w && e.height==h && e.kind==art.kind_ && e.digest==art.digest_;
+            return e.width==w && e.height==h && e.kind==art.kind_ && e.digest==key;
         });
         if (hit!=cache_.end()) {
             ++stats_.hits;
@@ -128,8 +139,11 @@ SDL_Texture* ArtRenderer::texture(const Artwork& art)
 
         VideoFrame result;
         bool portrait = false;
+        const VideoFrame* before_detail = nullptr;
         // Keep titles on the 2x grid shared with the protected lettering.
-        if (photo && filter_.restore_still(input, result, portrait, art.kind_==ArtKind::scene)) {
+        if (photo && filter_.restore_still(input, result, portrait, art.kind_==ArtKind::scene, &before_detail)) {
+            if (pair)
+                SceneComposite{}.apply(backdrop->source_, offset.x, offset.y, input, result, before_detail, true);
             // The English title's bottom 13 rows contain the small copyright
             // line. Reconstruct those exact samples like a printed document.
             if (art.kind_==ArtKind::title && w==456 && h==196) {
@@ -154,7 +168,7 @@ SDL_Texture* ArtRenderer::texture(const Artwork& art)
         check(texture && SDL_UpdateTexture(texture.get(), nullptr, result.rgba.data(), result.width*4));
         check(SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND));
         check(SDL_SetTextureScaleMode(texture.get(), SDL_SCALEMODE_LINEAR));
-        cache_.push_front({art.digest_,w,h,art.kind_,size,std::move(texture)});
+        cache_.push_front({key,w,h,art.kind_,size,std::move(texture)});
         stats_.bytes += size;
         ++stats_.builds;
         stats_.peak_ms = std::max(stats_.peak_ms, double(SDL_GetTicksNS()-begin)/1e6);
