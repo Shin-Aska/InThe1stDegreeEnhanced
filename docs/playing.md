@@ -1,76 +1,235 @@
-# In the 1st Degree Enhanced
+# In the 1st Degree Enhanced player guide
+
+[Start the game](#start-the-game) · [Investigate](#investigate-the-case) · [Trial](#go-to-trial) · [Achievements](#achievements) · [Controls](#controls) · [Saves](#save-and-resume) · [Graphics](#graphics-setup-and-settings) · [Sound](#music-and-sound) · [Troubleshooting](#troubleshooting)
 
 ## Start the game
 
-Supply both original English discs as standalone ISO images or CUE/BIN pairs. You can mix formats. Select the `.iso` file directly, or select the `.cue` file and keep its BIN beside it. The player reads the files without mounting or extracting them.
+Use the two original English CDs as ISO images or CUE/BIN pairs. You can mix the two formats.
+The player reads the images directly, so leave them where you plan to keep them.
 
-* **Windows** — Extract the ZIP and run `InThe1stDegreeEnhanced.exe`. Keep the DLLs and the `soundfonts` directory beside the player.
-* **Debian 13 on x86-64** — From the package directory, run `sudo apt install ./inthe1stdegreeenhanced_*_amd64.deb`. Launch In the 1st Degree Enhanced from Games or run `inthe1stdegreeenhanced`. Other Linux builds require matching SDL3, FFmpeg and FluidSynth libraries.
+- **Windows x64** — Extract the full ZIP and run `InThe1stDegreeEnhanced.exe`. Keep the second executable, DLLs, `character-redraw.dat` and `soundfonts` folder together.
+- **Debian 13 amd64** — In the download folder, run `sudo apt install ./inthe1stdegreeenhanced_*_amd64.deb`. Open **In the 1st Degree Enhanced** from **Games** or run `inthe1stdegreeenhanced`.
 
-On first launch, select both discs in either order. You can also select just Disc 1. The player looks for `1STDEGREE2.iso` or `1STDEGREE2.cue` in the same folder, trying the format you selected first. If your files have different names or are in different folders, choose the other disc in the second dialog. You can cancel the Disc 2 dialog and play the office until you go to trial.
+### First launch
 
-The player checks that the discs belong together and remembers their locations in `discs.ini` in SDL's per-user `InThe1stDegreeRebuilt/Native` folder. Later launches start from Disc 1 and open Disc 2 when needed. If a location stops working, the player looks beside the other disc before asking you to locate the missing disc. Use **File → Open discs** (Ctrl+O) to change locations manually.
+1. If **Graphics setup** appears, choose a graphics processor or select **Automatic** for the system default. Leave **Remember my GPU choice** checked to skip setup next time, then click **Start game**.
+2. Select both discs in either order. For an ISO, choose the `.iso` file. For a CUE/BIN pair, choose the `.cue` file and keep the BIN where the CUE sheet says it is.
+3. Choose **Start new game** to watch the introduction and enter the office. **Skip to office** takes you straight to the investigation.
 
-From the command line, you can open both discs with `inthe1stdegreeenhanced 1STDEGREE1.iso --with-disc 1STDEGREE2.iso`. Either path can point to a CUE sheet. Existing shortcuts using `--with-cue` still work.
+You can start with Disc 1 alone. The player looks beside it for `1STDEGREE2.iso` or `1STDEGREE2.cue`, trying the same format first.
+If the second dialog opens, locate Disc 2 or cancel to explore the office. You’ll need Disc 2 when you go to trial.
 
-Select **Start new game** for the introduction or **Skip to office** to start investigating.
+The player remembers both paths. If you move the images, save your case first, use **File → Open discs** (**Ctrl+O**) to select the new locations, then press **Ctrl+L** and choose your save.
 
-After 90 seconds the title starts the introduction automatically. Skip it to return to the title. Only **Start new game** continues through the introduction into the office.
+After 90 seconds at the title screen, the introduction plays automatically and returns to the title. Choose **Start new game** to continue into the office.
 
-## Picture settings
+## Investigate the case
 
-The first launch uses **Smart Upscale**. Use **View → Neural Restoration** to enhance the game as a whole. You can switch back to **Original** on a still screen or press Space during a movie to compare a paused frame. Original, Soft and Smart Upscale use the original artwork and controls.
+### Witnesses
 
-* **Original** uses the game's usual linear scaling.
-* **Soft** smooths small color variations and doubles the picture with a cubic filter.
-* **Smart Upscale** runs the bundled FSRCNNX neural network locally. It doubles the width and height of each new video frame. If OpenGL 3.3 or floating-point render targets are unavailable, the player uses Soft temporarily and retries Smart Upscale on the next launch.
-* **Neural Restoration** reconstructs movies and photographs at up to six times their original width and height. This includes portraits, courtroom scenery and the room around the office TV. The office picture reaches 3840 × 1920 before the player fits it to the window. The title stays at 2× to protect the fine print. The first selection and the first photo can pause briefly while the graphics driver prepares the shaders.
-* **Documents and controls** keep the original lettering, scroll positions and button areas. The game enlarges reports, photographs entered as evidence and diagrams using a reversible method. It smooths the existing disc fonts and icons without rewriting text. These protections are automatic in Neural Restoration.
-* **If the final reconstruction stage fails**, the player keeps the 2× neural picture. If the base movie network is unavailable, the player temporarily selects Soft. A failure limited to still restoration leaves movies enabled and uses local interpolation for scenery. No restoration assets are downloaded or saved to disk.
+Choose a witness and a topic to see the questions you can ask. You can return to **Witnesses** and switch people without losing your progress.
 
-Smart Upscale and Neural Restoration automatically reduce video noise and refine a prominent face on recognized frames. Neural Restoration also applies these enhancements to photographs and selected portraits. Unmatched frames and systems without the face shader keep the full-frame result. Choose Original to double-check an expression or a clue.
+- Click the **speaker** to hear a question. You can switch previews or press **Esc** to stop listening without asking anything.
+- Click the **text** to ask the question. If the preview is playing, the voice continues from the same point. If it finished, the witness answers immediately.
+- Once you ask, skipping the response keeps your choice. Save before asking if you want to try another line of questioning.
 
-The player saves your visual mode and fullscreen choice in `view.ini` in SDL's per-user `InThe1stDegreeRebuilt/Native` folder. These preferences apply across cases. To restore the defaults, close the game and rename `view.ini`.
+### Tapes and documents
 
-For one session use `--video ai` for **Smart Upscale** or `--video remastered` for **Neural Restoration**. The other modes use `--video original` and `--video soft`.
+Select a tape to play all its parts. **Play All** queues the collection. Click the picture or press **Esc** to stop playback and clear the queue.
 
-See [Neural Restoration](ai-remastered.md) for details on the model, example hardware measurements and limitations.
+Open a report under **Documents**. Drag the scroll bar, hold an arrow or use the mouse wheel.
+**Up** and **Down** move one step, **Page Up** and **Page Down** move a page, and **Home** and **End** jump to the top or bottom.
+Choose **Exit** in Classic or **Back to documents** in the other layouts to return to the list. Reading a report can help you choose questions, but it adds no points on its own.
 
-## Investigate and try the case
+## Go to trial
 
-1. Open **Witnesses**, choose a person, then a topic. Select a speaker to preview a question. The choices stay visible, so you can switch previews or click the question text to ask it. Listening to a full preview avoids hearing the same question twice. Return to Witnesses to change interviewees.
-2. Browse **Tapes** and **Documents** for clues. A tape plays all its parts. **Play All** queues the whole collection. Click the video or press Esc to stop a tape and stay in that collection. For long reports, drag the scroll thumb, hold an arrow, use the wheel or press Page Up, Page Down, Home or End. Select the vertical **Exit** button to return to Documents. Reading reports gives no points.
-3. Choose **Go to trial** and predict the verdict. You can listen to each prediction first. In the opening statement, choose how much to emphasize each motive. Change either row as often as you like, then select **Done**.
-4. Call witnesses and question them. Choose **Done with witness** when finished. You can rest after your first regular witness. Save before resting if you want to try a different approach. The judge can end a weak case immediately, even if you still have witnesses available.
-5. If the defense calls a witness, **No Questions** immediately declines cross-examination. After you ask a question, **Done With Witness** asks for confirmation. Cases reaching the jury return to Disc 1 for the verdicts, reactions and news. At **The End**, select **Case results** or press Esc to review the counts, replay the verdict or view the credits. The directed ruling has its own replay controls.
+**Save before leaving the office** if you want to revisit your interviews. Keep both discs available through the end of the case.
+
+1. Select **Go to trial** and confirm. Preview the predictions with the speaker buttons, then click the text of your prediction.
+2. In your opening statement, choose how strongly to argue each motive. Make a choice in **both rows**, even if you leave a motive out. You can revise either row until you click **Done**.
+3. Call a prosecution witness and ask questions. Choose **Done With Witness** to finish early. You can rest after your first regular witness. The judge can dismiss a weak case as soon as you rest, even with witnesses left to call.
+4. If the defense calls a witness, **No Questions** declines cross-examination immediately. Once you ask a question, **Done With Witness** asks for confirmation.
+
+Cases that reach the jury return to Disc 1 for the verdicts, reactions and news.
+At **The End**, choose **Case results** or press **Esc** to see your score, replay the verdict or watch the credits.
+If the judge dismissed the case, use **Replay ruling** on the results screen.
+
+## Achievements
+
+Open **View → Achievements** to pause play and see your collection. **Casework** tracks six milestones for interviews, testimony, predictions and scoring. **Verdicts** tracks six milestones for rulings and jury outcomes. You’ll need several endings to earn all 12.
+
+Click the **Casework** or **Verdicts** tab, or switch between them with **Left** and **Right**. Click a row or use **Up**, **Down** and **Enter** to enlarge a portrait. **Left** and **Right** then browse all 12 portraits. **Esc** returns to the list, then closes it. Playback resumes only if it was running.
+
+Locked portraits appear in grayscale. One witness stays hidden until you earn the achievement. The player reads the pictures from your discs, so if you see a disc number in a picture’s place, you can still check your progress.
+
+A brief notice lists each new achievement after the scene finishes. Click it to open the collection. Skipping a scene keeps the choice. Previewing a question or replaying a verdict won't earn anything extra.
+
+Only the final score in **Case results** counts. A score of 75 or higher earns **A Strong Case**. A score of 100 also earns **Perfect Score**, even if the jury returns a lesser verdict.
+
+Starting a new case or loading an earlier save keeps your collection. Resuming a version 3 or 4 save credits the milestones in its history without replaying notices.
 
 ## Controls
 
-| Input | Action |
+Press **F1** or choose **View → Keyboard shortcuts** for a one-page guide with a tip for the current screen.
+Click **Close** or press **F1** or **Esc** to return. Playback resumes only if it was running when you opened the guide.
+
+Click a control or move through the available choices with the arrow keys or **Tab** and press **Enter**.
+In a menu, use the arrows to move between menus and commands. Press **Esc** to close it.
+
+| During play | Action |
 | --- | --- |
-| Mouse or arrows, Tab and Enter | Select a visible control |
-| Alt+F / Alt+P / Alt+V | Open File, Playback or View. Use the arrows to move between menus and commands, Enter to select or Esc to dismiss. |
-| S / L / Q on the title screen | Start a new game / load a saved game / quit |
-| W / T / D or 1 / 2 / 3 | Witnesses, Tapes or Documents in the office |
-| G or F4 | Go to trial from the office |
-| C | Finish a witness or rest the prosecution when available |
-| Space / R | Pause or resume / restart the current scene |
-| Click the picture, Skip, Enter or Esc during a scene | Stop this part and continue. A selected question and its answer count as one part. |
-| S during a case scene | Skip the entire sequence and keep the chosen action |
-| Esc outside playback | Close a prompt or go back |
-| Ctrl+S / Ctrl+L | Save / load |
-| Ctrl+N / Ctrl+O | New case / open discs |
-| M / Ctrl+T / F2 | Browse movies / browse tapes / return to the case |
-| F11 | Toggle fullscreen |
+| **Ctrl+S** / **Ctrl+L** | Choose where to save or which case to load |
+| **Ctrl+N** / **Ctrl+O** | Start a new case or open discs |
+| **Alt+F** / **Alt+P** / **Alt+V** | Open File, Playback or View |
+| **F5** / **F6** / **F7** / **F8** | Select Original, Soft, Smart Upscale or Neural Restoration |
+| **F10** | Open Settings or cancel changes |
+| **F11** | Switch between windowed and fullscreen play |
+| **Space** | Pause or resume playback |
+| **R** | Restart the current scene |
+| **Skip**, click the picture, **Enter** or **Esc** | Skip the current part of a scene. A question and its answer count as one part. |
+| **S** during a case scene | Skip the entire sequence and keep the choice |
+| **Esc** outside playback | Cancel a prompt or go back |
 
-## Saves and audio
+| Where | Shortcut |
+| --- | --- |
+| Title screen | **S** starts the game, **L** opens the file picker and **Q** quits |
+| Office | **W** or **1** opens Witnesses, **T** or **2** opens Tapes, **D** or **3** opens Documents |
+| Office or interview | **G** or **F4** opens the trial confirmation |
+| Courtroom | **C** finishes a witness or rests the prosecution when available |
+| Results | **N** starts a new case |
+| Media browser | **M** browses movies, **Ctrl+T** browses tapes and **F2** returns to the case |
 
-The default save is `case.in1d` in SDL's per-user InThe1stDegreeRebuilt/Native folder. Saving during an answer keeps your choice and resumes at the next decision. Listening to a speaker preview alone never asks the question. Use `--case-file <path>` for a separate slot and `--resume` to load at launch. Older saves can use a new location or image format for the same discs. The player checks the discs against the saved case before resuming.
+The **View** menu also lists **Office** (**F2**), **Interviews** (**F3**) and **Courtroom** (**F4**).
+During an investigation, **F2** and **F3** both return to the witness list.
 
-New saves use version 4. Version 3 saves open directly. If you continued calling witnesses after the earlier build let you rest a weak case, the player keeps that testimony and skips the superseded rest. A save at the ruling itself now opens on the directed acquittal. Versions 1 and 2 still open with the prototype rules. Start a new case for the restored rules. The port does not import the historical Windows save format.
+## Save and resume
 
-The packages include [GeneralUser GS 2.0.3](https://github.com/mrbumpy409/GeneralUser-GS) by S. Christian Collins. FluidSynth plays the discs' MIDI scores with this bank. The films and spoken questions retain their recorded sound. The bank's license is beside the SF2 file.
+**File → Save case** (**Ctrl+S**) opens your system’s Save dialog. Choose a folder and keep the suggested date and time or type a name like `Before trial`. The player adds `.in1d` for you. Use a different name for each decision you want to revisit. You can keep as many files as you have space for.
 
-To use a different General MIDI bank, pass `--soundfont "path/to/bank.sf2"` to the executable or set the `IN1D_SOUNDFONT` environment variable before starting the game. The command-line setting takes priority. With no override or bundled bank, the player falls back to the Windows General MIDI bank or the default FluidSynth bank.
+**File → Load case** (**Ctrl+L**) opens a file picker. Choose any saved case, or press **L** at the title screen to open the same picker. The player remembers the folder of your last successful save or load. Canceling returns you to the current case with playback as you left it.
 
-See [Disc profile](disc-profile.md) for release compatibility, technical evidence and known differences. It contains spoilers.
+If you save during an answer, loading that file picks up at the next decision.
+A preview alone leaves the question unasked. Saves retain your case history and report position. Movie timestamps and music positions reset.
+
+If you played an earlier Enhanced or Rebuilt release, look for `case.in1d` in the shared data folder below. You can open it directly and save under a new name to keep the original.
+
+| Platform | Default folder |
+| --- | --- |
+| Windows | `%APPDATA%\InThe1stDegreeRebuilt\Native\` |
+| Linux | `~/.local/share/InThe1stDegreeRebuilt/Native/` or `$XDG_DATA_HOME/InThe1stDegreeRebuilt/Native/` if set |
+
+| File | Contents |
+| --- | --- |
+| `case.in1d` | Single save from earlier releases, if present |
+| `last-case.txt` | Path to the last case you saved or loaded with the file picker |
+| `achievements.ini` | Achievements earned across all case saves on this computer under your user account |
+| `discs.ini` | Paths to the two images |
+| `view.ini` | Layout, filter, window mode, monitor and saved GPU choice |
+
+Launch with `--resume` to open the last case directly. If you haven’t chosen a file yet, the player looks for `case.in1d`.
+Use `--case-file "path/to/alternate.in1d" --resume` to open a specific save. For that session, **Ctrl+S** replaces the specified file and **Ctrl+L** reloads it without a file picker. This leaves the remembered path unchanged.
+
+The player checks the case data on the discs, so you can switch between ISO and CUE/BIN copies of the same edition.
+
+New cases use save format 4. Version 3 saves open directly, including cases with testimony after an early rest that older builds allowed you to undo.
+Versions 1 and 2 use the prototype rules. Start a new case to use the current rules. Saves from the original Windows game are incompatible.
+
+## Graphics setup and Settings
+
+Press **F10** or click **Settings**. The game pauses while the panel is open.
+**Save changes** applies the layout, filter, video mode and monitor immediately. **Cancel** or **Esc** discards your edits.
+Playback resumes only if it was running when you opened the panel.
+
+Use **Tab** or **Shift+Tab** to move between controls. **Space** opens a list or toggles a checkbox.
+Use the arrows to highlight a choice, **Enter** to select it or **Esc** to close the list.
+**Left** and **Right** cycle through a closed list. Outside a list, **Enter** saves unless **Cancel** or the Windows settings link has focus.
+
+### Screen layout
+
+Open **Settings** with **F10**, choose a **Layout**, then select **Save changes**.
+The player remembers this choice separately from your saved case, filter and video mode.
+
+| Layout | During a case |
+| --- | --- |
+| Classic (4:3) | Keeps the original playfield with the menu above it. This is the default. |
+| Widescreen (fixed 16:9) | Places the case file beside the picture and interview questions below it. On a wider monitor, equal black margins keep this arrangement centered. |
+| Adaptive | Fits the controls to the window. Narrow windows put navigation along the bottom. Ultrawide windows move interview topics and questions to the right. |
+
+On a 16:9 display the two widescreen options have the same arrangement. The sidebar stays the same width as you move between interviews, movies, documents and the courtroom.
+During playback, **Space**, **R** and **Esc** appear beside their buttons. While a witness answers, you can still see the topic and the question you chose.
+Narrower pictures are centered on black to preserve their original framing. In narrow Adaptive windows, navigation stays along the bottom throughout the case.
+Adaptive uses the available width from 5:4 through 3440 × 1440 proportions. Beyond that range it centers the interface on black.
+For example, on a 5120 × 1440 monitor, Adaptive uses the middle 3440 pixels and leaves 840 pixels on each side.
+
+**Browse movies** and **Browse tapes** use the separate media browser. Press **F2** to return to the case layout.
+
+### Picture settings
+
+Press **F5–F8** during play to switch filters and save your preference. A brief label shows which filter is active.
+Inside Settings, these keys select a filter for **Save changes**. **Cancel** discards the selection.
+
+| Key | Filter | Effect | One-session option |
+| --- | --- | --- | --- |
+| **F5** | Original | Fits the original picture to the window with linear scaling | `--video original` |
+| **F6** | Soft | Smooths small color differences and doubles video dimensions with a cubic filter | `--video soft` |
+| **F7** | Smart Upscale (default) | Doubles video dimensions with FSRCNNX, reduces noise and refines recognized faces | `--video ai` |
+| **F8** | Neural Restoration | Restores movies, photographs and portraits at up to 6× and smooths lettering and controls | `--video remastered` |
+
+Both neural filters work offline. Only **Neural Restoration** changes still artwork and menus.
+It can estimate texture in hair, clothing and scenery. To check a clue, pause with **Space** and press **F5** for **Original**.
+Reports and diagrams use a separate enlargement method that preserves the source values. See [Neural Restoration](ai-remastered.md) for examples and limitations.
+
+### Video mode and monitor
+
+- **Windowed** lets you resize the window. On Wayland, drag the window to the monitor you want.
+- **Borderless** fills the monitor at the desktop resolution.
+- **Fullscreen** requests a matching fullscreen mode and falls back to **Borderless** if necessary.
+
+**F11** toggles between **Windowed** and the last fullscreen style used in this session.
+Under **Monitor**, **Automatic (current monitor)** follows the window. If you disconnect a saved monitor, the game uses the current display.
+
+### Graphics processor
+
+On a system with multiple GPUs, **Graphics setup** appears until you save a choice.
+If the saved GPU goes missing, setup opens with **Automatic** selected. To pick again, clear **Remember my GPU choice** or launch with `--gpu ask`.
+
+During play, **Settings** shows which GPU runs the neural filter. To switch GPUs, select one, check **Remember my GPU choice**, save your settings and your case, then restart the game.
+
+- **Windows** — If **Driver override** appears, select **Open Windows Graphics Settings**. Set `InThe1stDegreeEnhanced-Performance.exe` to high performance or `InThe1stDegreeEnhanced.exe` to power saving. Restart the game. Both programs share saves and settings. Identical adapters may appear as one option.
+- **Linux** — The player detects GPUs through switcheroo-control or the kernel’s DRM interface and sets PRIME options for its own process. You can launch the game normally.
+
+## Music and sound
+
+FluidSynth plays the MIDI scores from the discs using [GeneralUser GS 2.0.3](https://github.com/mrbumpy409/GeneralUser-GS) by S. Christian Collins.
+The movies and spoken questions use their recorded audio.
+
+To change instruments, pass `--soundfont "path/to/bank.sf2"` or set `IN1D_SOUNDFONT`.
+The command-line option takes priority, followed by the environment variable, the bundled bank, the Windows General MIDI bank where available and FluidSynth’s default bank.
+
+## Command line
+
+These examples use the installed Linux command. Substitute your own disc and save paths.
+On Windows, run `.\InThe1stDegreeEnhanced.exe` from the extracted folder with the same arguments.
+
+```sh
+inthe1stdegreeenhanced 1STDEGREE1.iso --with-disc 1STDEGREE2.cue
+inthe1stdegreeenhanced --case-file "alternate.in1d" --resume
+inthe1stdegreeenhanced --list-gpus
+inthe1stdegreeenhanced --gpu auto --video original
+```
+
+For a single session, replace `auto` with an ID from `--list-gpus`. Older shortcuts using `--with-cue` still work.
+Run the player with `--help` for movie previews, snapshots and other options.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| The player asks for a disc again | Reconnect the drive. For a CUE/BIN pair, check that the CUE’s `FILE` entry matches the BIN path, including capitalization on Linux. |
+| The discs contain different case data | Select one image of each disc from the same English edition. Renaming files doesn’t change their contents. |
+| A neural filter switches to Soft | Both neural filters need OpenGL 3.3 and floating-point render targets. The game retries your saved filter on the next launch. |
+| A scene pauses briefly or video stutters | The first picture can take longer while shaders compile or a short clip loads. For persistent stutter, try Smart Upscale, Soft or Original. |
+| You can’t use the saved display settings | Close the player and rename `view.ini` in the [save folder](#save-and-resume). This resets graphics preferences and leaves the case intact. |
+| Speech plays but the score is silent | Check the SoundFont path and remove any stale `IN1D_SOUNDFONT` override. The packaged bank is `soundfonts/GeneralUser-GS.sf2`. |
+
+For edition details and differences from the original program, see the [disc profile](disc-profile.md). **It contains spoilers.**

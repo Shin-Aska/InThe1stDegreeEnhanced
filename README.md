@@ -4,50 +4,65 @@
 
 [![Build and package](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/actions/workflows/build.yml/badge.svg)](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/actions/workflows/build.yml)
 
-A native C++20 and SDL3 player for the original two English **In the 1st Degree** CDs. Investigate the case, interview witnesses, examine tapes and documents, then try the case through the verdict and closing news.
+Play the original two-CD English edition of *In the 1st Degree* on Windows or Linux.
+As the prosecutor, you interview witnesses, review tapes and documents, and decide which evidence to present at trial.
+Your questions and opening statement can change the verdict and the closing news.
 
-**Bring your own game discs.** The player reads standalone ISO images and CUE/BIN pairs directly. You can use either format for each disc. It needs no mounted drives, Windows 3.1 installation, Win16 runtime or DOSBox. The game data is separate from the player.
+**You’ll need your own game discs.** The native player reads ISO images and CUE/BIN pairs directly, in any combination.
+There’s no need to mount the images, install the original Windows game or run an emulator.
 
 ## Play
 
-1. Get the Windows x64 ZIP or Debian 13 amd64 package from [Releases](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/releases). For development builds, open a successful [Actions run](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/actions/workflows/build.yml) and download the artifact for your system.
-2. On Windows, extract the player ZIP and open `InThe1stDegreeEnhanced.exe` in the extracted folder. Keep its DLLs and `soundfonts` folder together. On Debian, run `sudo apt install ./inthe1stdegreeenhanced_*_amd64.deb` in the download folder and launch it from Games.
-3. On first launch, select both discs or just Disc 1. For an ISO, select the `.iso` file. For CUE/BIN, select the `.cue` file and keep its BIN beside it. The player looks for `1STDEGREE2.iso` or `1STDEGREE2.cue` beside Disc 1, remembers both locations and loads Disc 2 at trial. Use **File → Open discs** to change them.
-4. Choose **Start new game** for the introduction or **Skip to office** to begin investigating.
+Download the player from [Releases](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/releases).
+Development builds are available as **Windows-x64** and **Debian-13-amd64** artifacts in successful [Actions runs](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/actions/workflows/build.yml).
 
-Choose **Original**, **Soft**, **Smart Upscale** or **Neural Restoration** under **View**, even while paused. Smart Upscale is the default. Both neural modes automatically reduce video noise and refine recognized faces. [Neural Restoration](docs/ai-remastered.md) also restores still photographs, portraits, scenery and the game interface directly from the two discs. Document enlargement preserves every source pixel. No replacement artwork or movies are required. Both neural filters run offline and fall back to Soft when OpenGL 3.3 or floating-point render targets are unavailable. The game remembers your visual mode and fullscreen choice across launches.
+| Platform | How to start |
+| --- | --- |
+| Windows x64 | Extract the ZIP ending in `-Windows-x64.zip` and run `InThe1stDegreeEnhanced.exe` from the extracted folder. Keep the other files alongside it. |
+| Debian 13 amd64 | In the download folder, run `sudo apt install ./inthe1stdegreeenhanced_*_amd64.deb`. Launch from **Games** or run `inthe1stdegreeenhanced`. |
 
-The [player guide](docs/playing.md) covers controls, saves, music and trial procedure. Saves from the native Rebuilt preview stay in the same folder. The [disc profile](docs/disc-profile.md) describes supported data, known differences and test routes. It contains spoilers.
+1. If **Graphics setup** appears, choose a GPU or select **Automatic** to use the system default. Click **Start game**.
+2. Select the `.iso` or `.cue` file for each disc in either order. Keep each BIN with its CUE sheet. If you open Disc 1 alone, the player looks for `1STDEGREE2.iso` or `1STDEGREE2.cue` beside it. You can locate Disc 2 later at trial.
+3. Choose **Start new game** for the introduction or **Skip to office** to start investigating.
+4. Open **Witnesses** and choose a person and a topic. Click the speaker to hear a question or the text to ask it.
+
+Press **F1** or choose **View → Keyboard shortcuts** for a one-page guide. Close it with **Esc** or **F1** to return to the same point in the case.
+
+Press **Ctrl+S** to choose a folder and name for your `.in1d` save. Use a new name to keep a separate case at any decision.
+Press **Ctrl+L** to [load a saved case](docs/playing.md#save-and-resume). To change disc locations, use **File → Open discs**.
+
+Open **View → Achievements** to see [12 achievements](docs/playing.md#achievements) across **Casework** and **Verdicts**. Progress carries over as you try different cases and endings.
+
+### Picture settings
+
+Open **F10 → Layout** to choose [Classic, fixed 16:9 or Adaptive](docs/playing.md#screen-layout). Classic is the default. Adaptive moves the interview controls beside the scene on ultrawide displays.
+
+Press **F5–F8** to change the filter immediately and remember your choice. Pause with **Space** to compare the same frame.
+You can also choose a **Filter** in Settings and select **Save changes**.
+
+| Key | Filter | What changes |
+| --- | --- | --- |
+| **F5** | Original | Scales the disc image to fit the window. Use it to check a clue or expression. |
+| **F6** | Soft | Smooths video and doubles its dimensions without a neural filter. |
+| **F7** | Smart Upscale (default) | Doubles the width and height of each video frame, reduces noise and refines recognized faces. |
+| **F8** | Neural Restoration | Enlarges movies and photographs up to 6×, adds detail to tracked characters and smooths menus. Printed evidence uses a separate 2× filter that preserves the source values. |
+
+Both neural filters work offline. If the GPU lacks OpenGL 3.3 or floating-point render targets, the player uses **Soft**.
+Restart the player to switch GPUs.
+
+- The [player guide](docs/playing.md) covers controls, saves, sound, trial procedure and troubleshooting.
+- [Neural Restoration](docs/ai-remastered.md) explains how the filters work, which details they estimate and how to [measure playback](docs/ai-remastered.md#measure-playback).
+- The [disc profile](docs/disc-profile.md) documents the English release, case rules and test routes. **Contains spoilers.**
 
 ## Building from source
 
-Build from the repository root. CMake downloads and checks GeneralUser GS 2.0.3 at configure time. To use an offline copy, set `-DIN1D_GENERALUSER_DIR=/path/to/cache` with `GeneralUser-GS.sf2` and its `LICENSE.txt` in that folder. To omit the download and bank, set `-DIN1D_BUNDLE_GENERALUSER=OFF` when configuring CMake. The SVG in `packaging/` generates the Windows, Linux and SDL window icons.
-
-### VS Code and CLion
-
-Open the folder containing `CMakeLists.txt`. Both editors share [the same build and test runner](tools/tasks.py).
-
-* **VS Code on Windows** — Open **Run and Debug** (Ctrl+Shift+D), select **Run Windows** and press **F5**. The [launch configuration](.vscode/launch.json) uses the built-in JavaScript Debug Terminal to build and start the native player. It works without a C++ debugger. To run directly from the task list, choose **Terminal → Run Task → Run Windows**.
-* **Native debugging in VS Code** — Install the recommended [C/C++ extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools) and choose **Debug Windows (C++)** for breakpoints, or **Run Linux** with GDB on Linux. Both build the game first.
-* **CLion** — Use the **Run** configuration selector with the bundled Shell Script plugin enabled.
-
-| Task | Action |
-| --- | --- |
-| Build Windows | Compile with MSVC and Ninja in `build/windows` |
-| Build Linux | Compile with CMake and Ninja in `build/linux` |
-| Run Windows | Refresh the Windows build and launch `InThe1stDegreeEnhanced.exe` |
-| Run Linux | Refresh the Linux build and launch `inthe1stdegreeenhanced` |
-| Run all tests | Refresh the current platform's build and run CTest with failure output |
-
-Choose the task for the OS running the editor or its remote workspace. Editor builds use `RelWithDebInfo` for optimized playback with debug symbols. Release packaging uses `Release`.
-
-Install the native dependencies below first. Windows needs `python` on PATH and the Python 3.12 launcher. Linux uses `python3`. For the shared CLion test command, make `python` available on Linux by activating the virtual environment or installing `python-is-python3` on Debian. The runner reuses a prepared `.venv` or creates its own icon environment in the build folder. Set `IN1D_GENERALUSER_DIR` in the editor environment to use a local SoundFont cache.
-
-**Run all tests** automatically includes the original-disc tests when the player has remembered both discs in one folder under the standard names `1STDEGREE1` and `1STDEGREE2`, each with a `.cue` or `.iso` extension. You can also put the disc files in the ignored `discs/` folder or set `DISC_INSPECT_CUE_DIR` in the editor environment. Without a matching pair, the runner reports that only the media-free tests are enabled. Run tasks use the player's normal disc picker and saved preferences.
+Build from the repository root with a C++20 compiler, CMake 3.22 or later, SDL 3.2 or later, FFmpeg and FluidSynth.
+The build uses Python 3.10 or later to generate the icons, fallback fonts and embedded shader.
+The packaged player runs without Python. To build with a cached instrument bank, see [SoundFont](#soundfont) before configuring.
 
 ### Windows x64
 
-Install Visual Studio 2022 with **Desktop development with C++**, the Windows SDK, CMake tools and Ninja, plus Git for Windows and Python 3.12. Run in PowerShell from a short checkout path. The script checks the SHA-256 of every SDK and dependency archive, builds shared FFmpeg and FluidSynth libraries, then builds, tests and packages the player.
+Use Visual Studio 2022 with **Desktop development with C++**, the Windows SDK, CMake tools and Ninja. You also need Git for Windows with Git Bash and Python 3.12 with the `py` launcher. Run these commands in PowerShell from a short checkout path.
 
 ```powershell
 py -3.12 -m venv .venv
@@ -56,7 +71,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-windows.ps1 -Pyt
 .\build\InThe1stDegreeEnhanced.exe
 ```
 
-The first build takes longer because it compiles the media libraries. The resulting ZIP is in `build/packages/`. The default dependency cache is `build/deps/`. Use a fresh build directory when dependency versions change.
+The [build script](tools/build-windows.ps1) verifies the dependency archives, builds the FFmpeg and FluidSynth DLLs, runs CTest and writes the ZIP to `build/packages/`.
+It reuses `build/deps/` on subsequent builds. Use `-DependencyDir` to select a fresh cache when upgrading libraries.
 
 ### Debian 13 amd64
 
@@ -65,28 +81,72 @@ sudo apt-get update
 sudo apt-get install build-essential cmake ninja-build python3-venv ca-certificates dpkg-dev file \
   libsdl3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libfluidsynth-dev
 python3 -m venv .venv
-.venv/bin/pip install -r tools/requirements.txt
+.venv/bin/python -m pip install -r tools/requirements.txt
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
+cmake --build build --parallel 4
+ctest --test-dir build --output-on-failure --no-tests=error
 cpack --config build/CPackConfig.cmake -B build/packages
 ./build/inthe1stdegreeenhanced
 ```
 
+### SoundFont
+
+By default, [CMake](cmake/GeneralUserGS.cmake) downloads GeneralUser GS 2.0.3 and verifies the bank and license against their SHA-256 checksums. To reuse a local copy, put `GeneralUser-GS.sf2` and `LICENSE.txt` in one directory.
+
+| Build method | How to specify the directory |
+| --- | --- |
+| CMake | Add `-DIN1D_GENERALUSER_DIR=/path/to/cache` when configuring. |
+| Windows script | Pass `-BankDirectory "D:\SoundFonts"`. |
+| Editor tasks | Set the `IN1D_GENERALUSER_DIR` environment variable. |
+
+To omit the bank and its download, configure CMake with `-DIN1D_BUNDLE_GENERALUSER=OFF`. See [music and sound](docs/playing.md#music-and-sound) for playback options.
+
+### VS Code and CLion
+
+After setting up the native dependencies, open the repository root. Both editors use [tools/tasks.py](tools/tasks.py).
+The **Build** and **Run** tasks use `RelWithDebInfo` in `build/windows/` or `build/linux/`. **Run all tests** rebuilds for the current host and runs CTest.
+
+- **VS Code** — Choose **Run Windows** in [Run and Debug](.vscode/launch.json) and press **F5**, or use [Terminal → Run Task](.vscode/tasks.json) on either platform. For breakpoints, use the [C/C++ extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools) with **Debug Windows (C++)** or **Run Linux** with GDB.
+- **CLion** — Choose a [run configuration](.run) with the bundled Shell Script plugin enabled. The shared test configuration calls `python` on both platforms. On Linux, launch CLion from an activated virtual environment if only `python3` is on your path.
+
+The runner uses `python` on Windows and `python3` on Linux. It reuses a prepared `.venv` or `.deps/icons` environment. Otherwise it creates one under the build directory and installs the pinned [icon tools](tools/requirements.txt).
+
 ### Test with your discs
 
-The default tests cover synthetic ISO and CUE/BIN discs, mixed-format disc selection, player startup, icon generation, checkpoint writing and legacy rules. To enable the full suite, pass `-CueDirectory "D:\Games\Discs"` to the Windows build script or add `-DDISC_INSPECT_CUE_DIR=/path/to/discs` to the Linux configure command. Include both English discs with the standard filenames above. If both formats exist for one disc, the tests use its CUE. Rebuild before running CTest. Test outputs and snapshots belong in the build directory.
+The seven default tests run without game media. They cover synthetic disc images, startup, icons, settings, save files, courtroom rules and the video fallback.
+For all 25 tests, put both images in one directory with the names `1STDEGREE1` and `1STDEGREE2`, each ending in `.iso` or `.cue`.
+The tests prefer CUE when both formats exist for a disc.
 
-The `disc-inspect` command-line tool is built alongside the player. Run `disc-inspect --help` for usage. It is a development tool and stays out of player packages.
+- On Windows, add `-CueDirectory "D:\Games\Discs"` to the build script command.
+- On Linux, add `-DDISC_INSPECT_CUE_DIR=/path/to/discs` to the CMake configure command, then rebuild and rerun CTest.
+- Editor tasks check `DISC_INSPECT_CUE_DIR`, then the ignored `discs/` folder, then the player’s saved locations if both images share a directory.
 
-On a machine with OpenGL 3.3, run `build/test-video-filter --gpu` (Windows `build\test-video-filter.exe --gpu`) to exercise the neural filters, denoising and frame history. The normal headless test covers the Soft fallback.
+The build also produces `disc-inspect`. Run it with `--help` for commands to inspect a volume, list files or check a file’s digest. It stays out of player packages.
+
+#### Release checks
+
+Run `build/test-video-filter --gpu` on Linux or `.\build\test-video-filter.exe --gpu` on Windows to exercise the neural filters with OpenGL 3.3. For the full Linux checks, adjust the build directory and disc paths below. The artwork review needs a working graphics context.
+
+```sh
+build_dir=build
+first=discs/1STDEGREE1.iso
+second=discs/1STDEGREE2.iso
+"$build_dir/test-video-filter" --gpu "$first" "$second"
+"$build_dir/test-story-player" "$first" "$build_dir/reply-review" \
+  --test-replies "$second" tests/reply_routes.txt --review-art
+"$build_dir/test-movie_timing" "$first" "$second" --all > "$build_dir/movie-timing.txt"
+```
+
+The [artwork review](docs/ai-remastered.md#check-the-filters-and-controls) compares controls and playback position at 1,041 points across [347 replies](tests/reply_routes.txt).
+It writes `reply-review/art.csv` in the build directory. Adding `--capture` writes 2,082 BMPs, about 8.3 GB in the Linux run.
+The [full decode](docs/disc-profile.md#full-decode-and-scene-captures) writes one row per movie to `movie-timing.txt`.
 
 ## Releases
 
-[GitHub Actions](.github/workflows/build.yml) builds and tests both platforms on pull requests, pushes to `main` and manual runs. Each artifact includes the player package and matching project source. The Windows artifact also includes the source for the three shared libraries.
+[GitHub Actions](.github/workflows/build.yml) builds and tests both packages on pull requests, pushes to `main`, manual runs and `v*` tags. Each artifact includes the matching project source. The Windows artifact also includes library sources.
 
-To prepare a release, update the project version in `CMakeLists.txt`, then push a matching `vX.Y.Z` tag on that commit. Once both builds pass, the workflow verifies versions and source contents, computes SHA-256 checksums and creates a **draft** release. Review the draft and the full local disc tests before publishing.
+To prepare a release, update the version in [CMakeLists.txt](CMakeLists.txt) and push a matching `vX.Y.Z` tag on that commit. After both builds pass, the workflow checks the package names and source archives, writes `SHA256SUMS` and creates a draft release. Review the draft and run the [local disc checks](#release-checks) before publishing.
 
 ## License
 
-The player code, build scripts and original icon are licensed under [GPL-3.0-only](LICENSE). This independent project includes no original game media. The game and third-party components retain their own terms. See [third-party notices](THIRD_PARTY.md) for library versions, source archives and the separate SoundFont license.
+The player code, build scripts and original icon use [GPL-3.0-only](LICENSE). Game media is separate. See [third-party notices](THIRD_PARTY.md) for library sources, licenses and SoundFont terms.
