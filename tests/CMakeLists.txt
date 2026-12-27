@@ -2,7 +2,7 @@
 set(disc_test "${CMAKE_CURRENT_SOURCE_DIR}/test_disc_inspect.py")
 add_test(NAME disc-inspect.synthetic COMMAND Python3::Interpreter "${disc_test}" $<TARGET_FILE:disc-inspect>)
 add_test(NAME cue-play.startup COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_startup.py"
-    $<TARGET_FILE:cue-play> "${icons}")
+    $<TARGET_FILE:cue-play> "${icons}" "${PROJECT_VERSION}")
 add_executable(test-case-checkpoint test_case_checkpoint.cpp)
 target_link_libraries(test-case-checkpoint PRIVATE cue_runtime)
 add_test(NAME cue-play.checkpoint-write COMMAND test-case-checkpoint "${CMAKE_CURRENT_BINARY_DIR}/case-write-check")

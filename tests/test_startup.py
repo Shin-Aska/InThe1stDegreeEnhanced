@@ -8,7 +8,7 @@ import tempfile
 
 from PIL import Image
 
-player, icons = map(Path, sys.argv[1:])
+player, icons = map(Path, sys.argv[1:3])
 with Image.open(icons / "inthe1stdegree.ico") as icon:
     sizes = {16, 20, 24, 32, 40, 48, 64, 128, 256}
     assert icon.ico.sizes() == {(s, s) for s in sizes}
@@ -22,6 +22,11 @@ env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy", SDL_R
 with tempfile.TemporaryDirectory() as folder:
     def launch(*args):
         return subprocess.run([player, *args], env=env, cwd=folder, capture_output=True, timeout=20)
+
+    version = launch("--version")
+    assert version.returncode == 0 and version.stdout.startswith(b"In the 1st Degree Enhanced "), version
+    if len(sys.argv) > 3:
+        assert version.stdout.strip() == f"In the 1st Degree Enhanced {sys.argv[3]}".encode(), version
 
     help_result = launch("--help")
     assert help_result.returncode == 0 and b"--with-cue" in help_result.stdout, help_result

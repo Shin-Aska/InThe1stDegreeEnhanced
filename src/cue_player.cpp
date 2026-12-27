@@ -303,6 +303,7 @@ struct Launch {
 void usage(std::ostream& out)
 {
     out << "Usage: InThe1stDegreeEnhanced [disc.cue|disc.iso [path/to/movie.mov]] [options]\n"
+           "  --version                      Print the player version and exit\n"
            "  --with-disc <disc.cue|disc.iso>  Open the other game disc (also --with-cue)\n"
            "  --resume                       Load the last case or the specified --case-file\n"
            "  --case-file <save>             Save and load this file without file dialogs\n"
@@ -4372,6 +4373,10 @@ int main(int argc, char** argv)
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--help") {
             usage(std::cout);
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--version") {
+            std::cout << "In the 1st Degree Enhanced " << IN1D_VERSION << '\n';
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--list-gpus") {
