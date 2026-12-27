@@ -5,7 +5,7 @@ The game, names, recordings, artwork, text and disc data belong to their respect
 
 ## Shared libraries
 
-| Library | Windows build | License | Notice in the Windows ZIP |
+| Library | Windows build | License | Notice in the Windows runtime folder |
 | --- | --- | --- | --- |
 | [SDL 3.4.22](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22) | Official Visual C++ DLL | [zlib](https://www.libsdl.org/license.php) | `licenses/SDL3.txt` |
 | [FFmpeg 8.1.4](https://ffmpeg.org/releases/) | Built from unmodified source | [LGPL-2.1-or-later](https://ffmpeg.org/legal.html) | `licenses/FFmpeg.txt` |
@@ -15,13 +15,16 @@ This software uses libraries from the FFmpeg project under the LGPLv2.1.
 The Windows build enables the MOV demuxer and decoders for Cinepak, QuickTime RLE, SMC and signed and unsigned 8-bit PCM.
 GPL and nonfree FFmpeg components are disabled. FluidSynth renders MIDI in memory for playback through SDL.
 
-Microsoft’s terms apply to the Visual C++ runtime files in the Windows ZIP.
+Microsoft’s terms apply to the Visual C++ runtime files bundled with the Windows player.
+The portable EXE stores these files and notices in a versioned folder under `%LOCALAPPDATA%\InThe1stDegreeEnhanced\Runtime`.
+The AppImage and RPM bundle shared builds of the same three libraries. Their licenses are in `usr/share/doc/inthe1stdegreeenhanced/licenses/` under the AppImage root or the RPM installation root. The [AppImage runtime](https://github.com/AppImage/type2-runtime/tree/75849dce7cc37e4319b633df1f116ca895c71a12) has a [separate notice](packaging/portable/AppImage-LICENSE).
 The Debian package links to system libraries. Their notices are under `/usr/share/doc/` in each library’s package directory.
 
 ### Corresponding source
 
 [Releases](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/releases) and [build artifacts](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/actions/workflows/build.yml) include the matching player source in `InThe1stDegreeEnhanced-source.zip`.
 The Windows artifact and tagged releases also include `Windows-library-sources.zip` with the SDL, FFmpeg and FluidSynth sources.
+The [portable packaging scripts](packaging/portable/) cover the standalone launcher, AppImage and RPM.
 See `tools/build-windows.ps1` for archive checksums and build options, and `tools/build-ffmpeg.sh` for the FFmpeg configuration.
 
 You may replace the shared libraries with compatible modified builds.

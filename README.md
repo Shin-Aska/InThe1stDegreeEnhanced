@@ -2,7 +2,7 @@
 
 # In the 1st Degree Enhanced
 
-Play *In the 1st Degree* on Windows or Linux. As the prosecutor, interview witnesses, review the evidence and take your case to trial.
+Play *In the 1st Degree* with a native 64-bit player for Windows and Linux. As the prosecutor, interview witnesses, review the evidence and take your case to trial.
 
 **You’ll need both discs from the original English edition.** The player reads ISO images and CUE/BIN pairs directly, in any combination. No mounting or emulator required.
 
@@ -12,8 +12,12 @@ Play *In the 1st Degree* on Windows or Linux. As the prosecutor, interview witne
 
 | Platform | How to start |
 | --- | --- |
-| Windows x64 | Extract the ZIP ending in `-Windows-x64.zip`. Run `InThe1stDegreeEnhanced.exe` from the extracted folder. |
+| Windows x64 | Download the single `-Windows-x64.exe` and double-click it. The player unpacks its files into your user profile on first launch. |
+| Linux AppImage | Make the `.AppImage` executable, then run it. [AppImage instructions](docs/playing.md#linux-appimage) |
 | Debian 13 amd64 | In the download folder, run `sudo apt install ./inthe1stdegreeenhanced_*_amd64.deb`. Launch from **Games** or run `inthe1stdegreeenhanced`. |
+| Linux RPM | Install the `.x86_64.rpm` with your distribution’s package manager. Launch from **Games**. |
+
+The AppImage and RPM target x86-64 desktops with glibc 2.38 or newer and libstdc++ with GLIBCXX_3.4.32.
 
 1. If **Graphics setup** appears, choose **Automatic** or select a GPU, then click **Start game**.
 2. Select the `.iso` or `.cue` file for each disc in either order. Keep each BIN where its CUE sheet expects it.

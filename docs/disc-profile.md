@@ -152,6 +152,12 @@ Routine `13:04e0` combines a backdrop, optional foreground, palette and placemen
 | Prediction, opening and witness list | `16fc`, `1a98`, `1a8c` | Separate layouts for each trial stage |
 | Confirmation dialogs | `10a9–10fe`, `1044` | Three prompts and their button positions |
 
+| Classic 4:3 | Adaptive ultrawide |
+| --- | --- |
+| [![Classic interview with the navigation and questions below the picture](images/classic.png)](images/classic.png) | [![Adaptive interview with the same topic and questions on the right](images/ultrawide.png)](images/ultrawide.png) |
+
+Both captures show Ruby’s **Gun** topic. Follow the speaker beside the first question to see how the same preview control moves between layouts.
+
 ### Menus and topics
 
 Disc 1 supplies the fonts `QUESTI14.FON` and `THEMES18.FON`. The menu artwork comes from `RSRC1/SHARED.MHK`.

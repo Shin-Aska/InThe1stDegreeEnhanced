@@ -12,7 +12,19 @@ Use **Original** when a clue depends on a small detail. Printed evidence follows
 Both filters run locally on the original disc images. Playback needs no network connection, Python installation or replacement media.
 The filters leave the disc files, audio and case history untouched.
 
-[Picture processing](#what-gets-enhanced) · [Character redraw](#character-redraw) · [Playback](#how-playback-works) · [Measurements](#measurements) · [Run the checks](#reproduction) · [Training](#training-data-and-models)
+[Filter comparison](#compare-the-four-filters) · [Picture processing](#what-gets-enhanced) · [Character redraw](#character-redraw) · [Playback](#how-playback-works) · [Measurements](#measurements) · [Run the checks](#reproduction) · [Training](#training-data-and-models)
+
+## Compare the four filters
+
+These captures show the same paused frame on the trip to Ruby’s studio. Look at the rails in the foreground, the outline of the red vehicle and the windows on the right. Open an image to inspect it at full size.
+
+| **F5 · Original** | **F6 · Soft** |
+| --- | --- |
+| [![Original frame with visible blocks along the rails and red vehicle](images/travel-original.png)](images/travel-original.png) | [![Soft filter smoothing the edges of the street and parked cars](images/travel-soft.png)](images/travel-soft.png) |
+| **F7 · Smart Upscale** | **F8 · Neural Restoration** |
+| [![Smart Upscale on the same street scene](images/travel-smart.png)](images/travel-smart.png) | [![Neural Restoration showing more continuous rails and building edges](images/travel-restored.png)](images/travel-restored.png) |
+
+Press **F5** to check the source when interpreting a detail. The filters estimate texture and edges from the original frame.
 
 ## What gets enhanced
 

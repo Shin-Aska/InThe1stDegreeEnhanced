@@ -2,7 +2,7 @@
 
 [![Build and package](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/actions/workflows/build.yml/badge.svg)](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/actions/workflows/build.yml)
 
-[Back to the README](../README.md) · [Windows](#windows-x64) · [Debian](#debian-13-amd64) · [Editor setup](#vs-code-and-clion) · [Tests](#test-with-your-discs) · [Release checks](#release-checks)
+[Back to the README](../README.md) · [Windows](#windows-x64) · [Debian](#debian-13-amd64) · [Editor setup](#vs-code-and-clion) · [Tests](#test-with-your-discs) · [Release checks](#release-checks) · [Portable packages](#portable-packages)
 
 To play without compiling the project, download a package from [Releases](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/releases).
 For a development build, open a successful [Actions run](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/actions/workflows/build.yml) and download the **Windows-x64** or **Debian-13-amd64** artifact.
@@ -74,6 +74,14 @@ The tests prefer CUE when both formats exist for a disc.
 
 The build also produces `disc-inspect`. Run it with `--help` for commands to inspect a volume, list files or check a file’s digest. It stays out of player packages.
 
+### Check the interface
+
+With both discs available, choose **Skip to office**, open **Settings** with **F10**, set **Layout** to **Adaptive** and use a 16:9 window. Check that the three witness portraits fit across the bottom and that the case file is visible at right. Switch to **Classic** and press **F1** to check the shortcut panel.
+
+| Adaptive office | Classic keyboard guide |
+| --- | --- |
+| [![16:9 office with three witness buttons](images/office.png)](images/office.png) | [![Keyboard guide in a Classic window](images/shortcuts.png)](images/shortcuts.png) |
+
 ## Release checks
 
 Run `build/test-video-filter --gpu` on Linux or `.\build\test-video-filter.exe --gpu` on Windows to exercise the neural filters with OpenGL 3.3. For the full Linux checks, adjust the build directory and disc paths below. The artwork review needs a working graphics context.
@@ -99,3 +107,48 @@ The [full decode](disc-profile.md#full-decode-and-scene-captures) writes one row
 1. Set the project version in [CMakeLists.txt](../CMakeLists.txt). Check the built player with `--version`.
 2. Push a matching `vX.Y.Z` tag on the release commit. Once both builds pass, the workflow checks the package names, compares the source archives, writes `SHA256SUMS` and creates a draft release.
 3. Review the draft and run the [local disc checks](#release-checks) before publishing.
+
+## Offline illustrated guides
+
+Run `python3 tools/render_guides.py dist` with Python 3.10 or later, markdown-it-py and Beautiful Soup 4. Extract the resulting Guides ZIP and open `index.html`. The guide pages, illustrations and comparison images work offline. External links to source files and credits still need a connection.
+
+## Portable packages
+
+The [portable packaging scripts](../packaging/portable/) wrap the tested 2.0.0 builds. The signed player tag and the packaging revision are separate. The [packaging workflow](../.github/workflows/portable.yml) records the verified inputs and runs the Windows and RPM checks with tools already on the runners.
+
+### Single Windows executable
+
+Extract the Windows build ZIP into a clean folder. Point the wrapper at the inner directory that contains both EXEs and their DLLs. Run from a Visual Studio 2022 x64 build host with CMake and Python.
+
+```powershell
+python packaging/portable/windows/build.py "build/check/InThe1stDegreeEnhanced-2.0.0-Windows-x64" dist
+```
+
+The launcher embeds each file as a resource. It publishes the files to a versioned per-user directory on demand, leaving the original graphics helper and replaceable DLLs together. The Windows job checks the extracted bytes, cache reuse, restoration of a missing model, Unicode paths and process exit codes on a fresh profile.
+
+### Linux AppImage and RPM
+
+To reuse the exact runtime from a verified 2.0.0 AppImage, copy the ELF prefix up to the reported SquashFS offset. This step uses only the runtime, without the files inside the image.
+
+```sh
+image=dist/InThe1stDegreeEnhanced-2.0.0-x86_64.AppImage
+head -c "$("$image" --appimage-offset)" "$image" > build/runtime-x86_64
+```
+
+Use the release Linux executable built against FFmpeg 8, the matching Debian package for desktop files and data, and the same three library source archives used for Windows. Build on a compatible x86-64 host with the native development libraries, CMake, Ninja, GNU Make, tar, unzip and SquashFS tools. Use an existing [AppImage type 2 runtime](https://github.com/AppImage/type2-runtime) for x86-64. The runtime is part of the output. The packaging script does not use AppImageTool.
+
+```sh
+packaging/portable/build-libraries.sh build/portable-libs dist/Windows-library-sources.zip
+packaging/portable/build-appimage.sh build/inthe1stdegreeenhanced \
+  dist/inthe1stdegreeenhanced_2.0.0_amd64.deb build/portable-libs \
+  build/runtime-x86_64 dist
+packaging/portable/build-rpm.sh dist/InThe1stDegreeEnhanced-2.0.0-x86_64.AppImage dist
+```
+
+The AppImage and RPM use the same private shared libraries. On a build host with newer math symbols, set `TARGET_LIBM` to an existing target `libm.so.6` for the library build. Check the versioned symbol requirements of the player and libraries before distribution. The 2.0.0 build targets glibc 2.38 and GLIBCXX_3.4.32.
+
+The RPM step needs `rpmbuild`, `rpm2cpio` and `cpio`. It extracts the AppImage, builds the RPM, checks the package digests and tests the extracted player without a system installation. See [Portable builds](../packaging/portable/Portable.md) for runtime details.
+
+### Prepare the downloads
+
+Keep the tested EXE, AppImage, DEB and RPM with the matching player, packaging and library sources. Review the illustrated guides and release notes. Generate `SHA256SUMS` from the final downloads and verify every file against the uploaded assets before publishing.

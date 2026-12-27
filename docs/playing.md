@@ -7,8 +7,34 @@
 Use the two original English CDs as ISO images or CUE/BIN pairs. You can mix the two formats.
 The player reads the images directly, so leave them where you plan to keep them.
 
-- **Windows x64** — Extract the full ZIP and run `InThe1stDegreeEnhanced.exe`. Keep the second executable, DLLs, `character-redraw.dat` and `soundfonts` folder together.
-- **Debian 13 amd64** — In the download folder, run `sudo apt install ./inthe1stdegreeenhanced_*_amd64.deb`. Open **In the 1st Degree Enhanced** from **Games** or run `inthe1stdegreeenhanced`.
+[Download the player](https://github.com/Shin-Aska/InThe1stDegreeEnhanced/releases) for your system. Choose one of the following packages.
+
+### Windows x64
+
+Double-click `InThe1stDegreeEnhanced-2.0.0-Windows-x64.exe`. The first launch puts the player, graphics helper and supporting files in a versioned folder under `%LOCALAPPDATA%\InThe1stDegreeEnhanced\Runtime`. Later launches reuse those files. Keep the downloaded EXE wherever you like.
+
+Your [saved cases and settings](#save-and-resume) live separately. If a cached file is damaged, close the player, remove only the affected version’s runtime folder and open the downloaded EXE again.
+
+### Linux AppImage
+
+Make the AppImage executable in your file manager, or run these commands from the download folder.
+
+```sh
+chmod +x InThe1stDegreeEnhanced-2.0.0-x86_64.AppImage
+./InThe1stDegreeEnhanced-2.0.0-x86_64.AppImage
+```
+
+If your system blocks FUSE mounting, run `./InThe1stDegreeEnhanced-2.0.0-x86_64.AppImage --appimage-extract-and-run`.
+
+### Debian and RPM packages
+
+| System | Command from the download folder |
+| --- | --- |
+| Debian 13 amd64 | `sudo apt install ./inthe1stdegreeenhanced_2.0.0_amd64.deb` |
+| RPM desktops using DNF | `sudo dnf install ./inthe1stdegreeenhanced-2.0.0-1.x86_64.rpm` |
+
+Open **In the 1st Degree Enhanced** from **Games** or run `inthe1stdegreeenhanced` after installation.
+The AppImage and RPM need an x86-64 desktop with glibc 2.38 or later and libstdc++ with GLIBCXX_3.4.32. A desktop file portal or Zenity provides the file picker.
 
 ### First launch
 
@@ -25,6 +51,10 @@ After 90 seconds at the title screen, the introduction plays automatically and r
 
 ## Investigate the case
 
+![Office with Ruby, Simon and Yvonne along the bottom and the case file on the right](images/office.png)
+
+*In the 16:9 office, choose a witness along the bottom. Use the case file on the right to switch to tapes or documents.*
+
 ### Witnesses
 
 Choose a witness and a topic to see the questions you can ask. You can return to **Witnesses** and switch people without losing your progress.
@@ -32,6 +62,10 @@ Choose a witness and a topic to see the questions you can ask. You can return to
 - Click the **speaker** to hear a question. You can switch previews or press **Esc** to stop listening without asking anything.
 - Click the **text** to ask the question. If the preview is playing, the voice continues from the same point. If it finished, the witness answers immediately.
 - Once you ask, skipping the response keeps your choice. Save before asking if you want to try another line of questioning.
+
+![Ruby in her studio with the Gun topic and two questions](images/ruby-interview.png)
+
+*Select **Gun** in Topics. Try the blue speaker beside a question, then click the wording when you’re ready to ask it.*
 
 ### Tapes and documents
 
@@ -68,10 +102,18 @@ Only the final score in **Case results** counts. A score of 75 or higher earns *
 
 Starting a new case or loading an earlier save keeps your collection. Resuming a version 3 or 4 save credits the milestones in its history without replaying notices.
 
+![Casework tab with six locked achievement portraits and separate Casework and Verdicts totals](images/achievements.png)
+
+*The two tabs keep separate totals. A question mark hides the identity of the surprise witness.*
+
 ## Controls
 
 Press **F1** or choose **View → Keyboard shortcuts** for a one-page guide with a tip for the current screen.
 Click **Close** or press **F1** or **Esc** to return. Playback resumes only if it was running when you opened the guide.
+
+![Keyboard shortcuts in a 4:3 window showing navigation, playback, files, picture settings, office and trial keys](images/shortcuts.png)
+
+*The bottom line changes with the current screen. This example shows the tip for previewing a question.*
 
 Click a control or move through the available choices with the arrow keys or **Tab** and press **Enter**.
 In a menu, use the arrows to move between menus and commands. Press **Esc** to close it.
@@ -144,6 +186,10 @@ Use **Tab** or **Shift+Tab** to move between controls. **Space** opens a list or
 Use the arrows to highlight a choice, **Enter** to select it or **Esc** to close the list.
 **Left** and **Right** cycle through a closed list. Outside a list, **Enter** saves unless **Cancel** or the Windows settings link has focus.
 
+![Settings with Filter, Video mode, Monitor and Layout below the graphics processor selector](images/settings.png)
+
+*Check the active GPU at the top right. Select a filter or layout, then choose **Save changes**.*
+
 ### Screen layout
 
 Open **Settings** with **F10**, choose a **Layout**, then select **Save changes**.
@@ -154,6 +200,10 @@ The player remembers this choice separately from your saved case, filter and vid
 | Classic (4:3) | Keeps the original playfield with the menu above it. This is the default. |
 | Widescreen (fixed 16:9) | Places the case file beside the picture and interview questions below it. On a wider monitor, equal black margins keep this arrangement centered. |
 | Adaptive | Fits the controls to the window. Narrow windows put navigation along the bottom. Ultrawide windows move interview topics and questions to the right. |
+
+![Adaptive ultrawide interview with Topics and Questions stacked to the right of Ruby](images/ultrawide.png)
+
+*On an ultrawide screen, Adaptive puts both lists beside the witness. Compare the [16:9 interview](#witnesses).*
 
 On a 16:9 display the two widescreen options have the same arrangement. The sidebar stays the same width as you move between interviews, movies, documents and the courtroom.
 During playback, **Space**, **R** and **Esc** appear beside their buttons. While a witness answers, you can still see the topic and the question you chose.
@@ -195,7 +245,7 @@ If the saved GPU goes missing, setup opens with **Automatic** selected. To pick 
 
 During play, **Settings** shows which GPU runs the neural filter. To switch GPUs, select one, check **Remember my GPU choice**, save your settings and your case, then restart the game.
 
-- **Windows** — If **Driver override** appears, select **Open Windows Graphics Settings**. Set `InThe1stDegreeEnhanced-Performance.exe` to high performance or `InThe1stDegreeEnhanced.exe` to power saving. Restart the game. Both programs share saves and settings. Identical adapters may appear as one option.
+- **Windows** — If **Driver override** appears, select **Open Windows Graphics Settings**. In the [runtime folder](#windows-x64), set `InThe1stDegreeEnhanced-Performance.exe` to high performance or `InThe1stDegreeEnhanced.exe` to power saving. Restart the game. Both programs share saves and settings. Identical adapters may appear as one option.
 - **Linux** — The player detects GPUs through switcheroo-control or the kernel’s DRM interface and sets PRIME options for its own process. You can launch the game normally.
 
 ## Music and sound
@@ -209,7 +259,7 @@ The command-line option takes priority, followed by the environment variable, th
 ## Command line
 
 These examples use the installed Linux command. Substitute your own disc and save paths.
-On Windows, run `.\InThe1stDegreeEnhanced.exe` from the extracted folder with the same arguments.
+On Windows, use `.\InThe1stDegreeEnhanced-2.0.0-Windows-x64.exe` with the same arguments. For the AppImage, use `./InThe1stDegreeEnhanced-2.0.0-x86_64.AppImage`.
 
 ```sh
 inthe1stdegreeenhanced 1STDEGREE1.iso --with-disc 1STDEGREE2.cue
