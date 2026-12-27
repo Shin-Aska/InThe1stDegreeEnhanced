@@ -1,0 +1,83 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Run restoration experiments with only .ai/ writable on the host.
+set -euo pipefail
+umask 077
+
+root=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd)
+state="$root/.ai"
+ai=/project/.ai
+usage() {
+    echo "Usage: tools/restoration setup | check | [--online] COMMAND [ARG ...]"
+}
+
+network=()
+case ${1:-} in
+    ''|-h|--help) usage; exit 0 ;;
+    --online)
+        shift
+        if (( $# == 0 )); then usage >&2; exit 2; fi
+        network=(--share-net)
+        ;;
+esac
+if [[ $1 == setup || $1 == check ]] && (( $# != 1 )); then
+    usage >&2
+    exit 2
+fi
+if [[ $(uname -sm) != "Linux x86_64" ]] || ! command -v bwrap >/dev/null; then
+    echo "Restoration requires Linux x86-64 and Bubblewrap." >&2
+    exit 1
+fi
+if [[ -L $state ]] || mountpoint -q -- "$state"; then
+    echo "Refusing to use a symlink or mount point for $state" >&2
+    exit 1
+fi
+
+if [[ $1 != setup && ! -x $state/venv/bin/python ]]; then
+    echo "Run tools/restoration setup first." >&2
+    exit 1
+fi
+case $1 in
+    setup)
+        mkdir -p -- "$state"
+        network=(--share-net)
+        set -- /bin/bash -ec '
+            mkdir -p .ai/{home,tmp,cache,models,runs}
+            /usr/bin/python3 -m venv "$VIRTUAL_ENV"
+            "$VIRTUAL_ENV/bin/python" -m pip install --only-binary=:all: --no-cache-dir \
+                --timeout 90 --resume-retries 5 -r tools/requirements-restoration.txt
+            "$VIRTUAL_ENV/bin/python" -m pip check
+        '
+        ;;
+    check) set -- "$ai/venv/bin/python" tools/check_restoration.py ;;
+esac
+
+# The sandbox starts with an empty, temporary filesystem. Expose system
+# libraries and the checkout read-only, then mount only .ai/ read-write.
+if (( ${#network[@]} )); then
+    resolver=$(readlink -f /etc/resolv.conf)
+    if [[ $resolver == /run/* ]]; then
+        network+=(--ro-bind "$resolver" "$resolver")
+    fi
+fi
+devices=()
+for device in /dev/nvidia{ctl,-uvm,-modeset,[0-9]*}; do
+    if [[ -c $device ]]; then devices+=(--dev-bind "$device" "$device"); fi
+done
+
+exec bwrap --die-with-parent --unshare-all "${network[@]}" --clearenv \
+    --ro-bind /usr /usr --ro-bind /etc /etc --ro-bind /sys /sys \
+    --symlink usr/bin /bin --symlink usr/sbin /sbin \
+    --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+    --proc /proc --dev /dev "${devices[@]}" --dir /tmp --dir /var/tmp \
+    --ro-bind "$root" /project --bind "$state" "$ai" --chdir /project \
+    --setenv LANG C.UTF-8 --setenv HOME "$ai/home" --setenv TMPDIR "$ai/tmp" \
+    --setenv PATH "$ai/venv/bin:/usr/bin:/bin" --setenv VIRTUAL_ENV "$ai/venv" \
+    --setenv XDG_CACHE_HOME "$ai/cache" --setenv XDG_DATA_HOME "$ai/home/.local/share" \
+    --setenv XDG_CONFIG_HOME "$ai/home/.config" --setenv XDG_STATE_HOME "$ai/home/.local/state" \
+    --setenv PYTHONNOUSERSITE 1 --setenv PYTHONPYCACHEPREFIX "$ai/cache/pycache" \
+    --setenv PIP_CONFIG_FILE /dev/null --setenv PIP_DISABLE_PIP_VERSION_CHECK 1 \
+    --setenv PIP_REQUIRE_VIRTUALENV 1 --setenv TORCH_HOME "$ai/models/torch" \
+    --setenv HF_HOME "$ai/models/huggingface" --setenv CUDA_CACHE_PATH "$ai/cache/cuda" \
+    --setenv TORCHINDUCTOR_CACHE_DIR "$ai/cache/inductor" --setenv TRITON_HOME "$ai/cache/triton" \
+    -- "$@"

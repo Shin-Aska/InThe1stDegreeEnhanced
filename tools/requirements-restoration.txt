@@ -1,0 +1,5 @@
+# Linux x86-64 training environment. The player does not import these.
+torch==2.16.0
+torchvision==0.29.2
+numpy==2.5.5
+pillow==13.0.0

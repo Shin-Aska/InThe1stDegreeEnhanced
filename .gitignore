@@ -3,6 +3,7 @@
 /out*/
 /dist/
 /.deps/
+/.ai/
 /.vs/
 /.vscode/*
 !/.vscode/extensions.json
