@@ -48,6 +48,7 @@ __pycache__/
 *.bmp
 *.png
 !packaging/case-bridge.png
+!docs/images/ruby-interview.png
 *.ico
 *.dmp
 *.disasm
