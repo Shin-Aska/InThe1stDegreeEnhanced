@@ -79,6 +79,7 @@ struct Decoder {
 
 struct Movie::State {
     disc::File source;
+    std::vector<std::byte> buffered;
     std::uint64_t bytes_read = 0;
     std::unique_ptr<AVIOContext, Release<AVIOContext, free_io>> io;
     std::unique_ptr<AVFormatContext, Release<AVFormatContext, avformat_close_input>> format;
@@ -145,7 +146,17 @@ struct Movie::State {
     {
         auto& state = *static_cast<State*>(opaque);
         try {
-            const auto count = state.source.read(std::span(reinterpret_cast<std::byte*>(buffer), static_cast<std::size_t>(size)));
+            auto destination = std::span(reinterpret_cast<std::byte*>(buffer), static_cast<std::size_t>(size));
+            if (!state.buffered.empty()) {
+                // Use the same cursor as seek_packet, including QuickTime edits.
+                const auto position = static_cast<std::size_t>(state.source.position());
+                const auto count = std::min(destination.size(), state.buffered.size()-position);
+                if (!count) return AVERROR_EOF;
+                std::copy_n(state.buffered.data()+position, count, destination.data());
+                state.source.seek(position+count);
+                return static_cast<int>(count);
+            }
+            const auto count = state.source.read(destination);
             state.bytes_read += count;
             return count ? static_cast<int>(count) : AVERROR_EOF;
         } catch (...) {
@@ -214,9 +225,20 @@ struct Movie::State {
             next_video = time + video_period;
         }
         VideoFrame video{w, h, times[0], std::vector<std::uint8_t>(static_cast<std::size_t>(bytes))};
+        video.indexed = decoded.format == AV_PIX_FMT_PAL8;
         std::uint8_t* destinations[] = {video.rgba.data(), nullptr, nullptr, nullptr};
         int strides[] = {w * 4, 0, 0, 0};
         check(sws_scale(scaler.get(), decoded.data, decoded.linesize, 0, h, destinations, strides), "Could not convert the movie frame");
+        // The 128x84 QuickTime Animation inset in Hayes's testimony
+        // (HA0001) stores zero padding in the ARGB alpha channel. SDL
+        // would blend away the entire picture. Preserve actual alpha masks.
+        if (w == 128 && h == 84 && decoded.format == AV_PIX_FMT_ARGB &&
+            video_decoder->context->codec_id == AV_CODEC_ID_QTRLE) {
+            std::size_t p = 3;
+            while (p < video.rgba.size() && video.rgba[p] == 0) p += 4;
+            if (p >= video.rgba.size())
+                for (p = 3; p < video.rgba.size(); p += 4) video.rgba[p] = 255;
+        }
         for (std::size_t i = 1; i < presentations; ++i) {
             output.push_back(video);
             video.seconds = times[i];
@@ -324,6 +346,18 @@ struct Movie::State {
 
 Movie::Movie(disc::File source) : state_(std::make_unique<State>(std::move(source))) {}
 Movie::~Movie() = default;
+
+void Movie::preload()
+{
+    auto& file = state_->source;
+    if (!state_->buffered.empty() || file.size() > 8*1024*1024) return;
+    const auto position = file.position();
+    std::vector<std::byte> data(static_cast<std::size_t>(file.size()));
+    file.seek(0);
+    state_->bytes_read += file.read(data);
+    file.seek(position);
+    state_->buffered = std::move(data);
+}
 
 bool Movie::advance(std::deque<VideoFrame>& video, std::vector<float>& audio) { return state_->advance(video, audio); }
 bool Movie::has_audio() const { return static_cast<bool>(state_->audio_decoder->context); }

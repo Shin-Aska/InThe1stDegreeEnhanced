@@ -141,6 +141,15 @@ def verify_scene_edges(exe, discs, work):
         start, stop = (round(x * width / 800) * step for x in (340, 540))
         assert all(rows[below][x:x+3] == bytes((12, 8, 5)) for x in range(start, stop, step))
 
+        # A zero alpha channel used to leave the witness stand empty for
+        # all 249 frames. Check for Hayes's dark jacket over the wood panel.
+        width, height, step, rows = frame(2, 4501, "MOVIES2/HQBRUISE/HA0001.MOV", (128, 84), mode)
+        left, right = (round(x * width / 800) for x in (280, 336))
+        top, bottom = (round(y * height / 520) for y in (264, 293))
+        dark = sum(max(row[x:x+3]) < 68 for row in rows[top:bottom]
+                   for x in range(left * step, right * step, step))
+        assert dark > (right-left) * (bottom-top) // 4, "Hayes disappeared from the witness stand"
+
 
 def verify_paired_discs(exe, discs, work):
     first, second = discs
