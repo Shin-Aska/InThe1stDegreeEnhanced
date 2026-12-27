@@ -25,6 +25,7 @@ add_test(NAME cue-play.disc-formats COMMAND Python3::Interpreter "${CMAKE_CURREN
     $<TARGET_FILE:test-story-player>)
 set_tests_properties(cue-play.view-settings cue-play.disc-formats PROPERTIES
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software")
+set_tests_properties(cue-play.view-settings PROPERTIES TIMEOUT 20)
 
 set(DISC_INSPECT_CUE_DIR "" CACHE PATH "Directory containing both game discs (.cue or .iso)")
 if(NOT DISC_INSPECT_CUE_DIR)

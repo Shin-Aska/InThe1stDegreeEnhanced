@@ -5,12 +5,42 @@ from pathlib import Path
 import struct
 import sys
 
-from PIL import Image
+from PIL import Image, ImageFont
 from resvg_py import svg_to_bytes
+
+
+def settings_font(output: Path) -> None:
+    """Make two monochrome fallback strips for setup without Disc 1."""
+    with (output / "settings_font.inc").open("w", encoding="ascii") as file:
+        for name, size in (("normal", 14), ("large", 18)):
+            font = ImageFont.load_default(size=size)
+            widths, columns = [], []
+            for code in range(32, 127):
+                char = chr(code)
+                mask, (left, top) = font.getmask2(char, mode="L", anchor="ls")
+                width = max(left + mask.size[0], round(font.getlength(char))) + 2
+                bits = [0] * width
+                for y in range(mask.size[1]):
+                    line = y + top + size - 2
+                    if not 0 <= line <= size:
+                        continue
+                    for x in range(mask.size[0]):
+                        if mask.getpixel((x, y)) >= 104:
+                            start = max(0, left + x)
+                            bits[start] |= 1 << line
+                            bits[start+1] |= 1 << line
+                widths.append(width)
+                columns.extend(bits)
+            for key, values in (("widths", widths), ("pixels", columns)):
+                file.write(f"constexpr unsigned {name}_{key}[] = {{\n")
+                for offset in range(0, len(values), 24):
+                    file.write("    " + ", ".join(map(str, values[offset:offset+24])) + ",\n")
+                file.write("};\n")
 
 
 def build(source: Path, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
+    settings_font(output)
     sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
     directory = bytearray(struct.pack("<HHH", 0, 1, len(sizes)))
     data = bytearray()

@@ -27,6 +27,17 @@ with tempfile.TemporaryDirectory() as folder:
     assert help_result.returncode == 0 and b"--with-cue" in help_result.stdout, help_result
     assert b"--with-disc" in help_result.stdout and b"disc.iso" in help_result.stdout
     assert b"--video" in help_result.stdout
+    assert b"--gpu" in help_result.stdout and b"--list-gpus" in help_result.stdout
+    devices = launch("--list-gpus")
+    assert devices.returncode == 0 and b"auto\tSystem default" in devices.stdout, devices
+    invalid_gpu = launch("--gpu", "bad device")
+    assert invalid_gpu.returncode == 1 and b"--list-gpus" in invalid_gpu.stderr, invalid_gpu
+    if os.name == "nt":
+        performance = player.with_name("InThe1stDegreeEnhanced-Performance.exe")
+        result = subprocess.run([performance, "--help"], cwd=folder, env=env, capture_output=True, timeout=20)
+        assert result.returncode == 0 and b"--gpu" in result.stdout, result
+        image = performance.read_bytes()
+        assert b"NvOptimusEnablement" in image and b"AmdPowerXpressRequestHighPerformance" in image
     assert b"--no-denoise" not in help_result.stdout and b"--no-face-detail" not in help_result.stdout
     assert b"ai = Smart Upscale" in help_result.stdout and b"remastered = Neural Restoration" in help_result.stdout
     invalid = launch("--video", "unknown")

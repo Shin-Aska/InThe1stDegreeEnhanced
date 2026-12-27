@@ -13,6 +13,7 @@ struct StoryDriver {
     fs::path output;
     bool capture;
     bool review_art = false;
+    std::map<std::string, unsigned> visits;
 
     void require(bool ok, std::string why)
     {
@@ -174,6 +175,9 @@ struct StoryDriver {
                        first.video_filter_.mode() == soft && first.video_filter_.ai_unavailable(),
                        "First launch should request Smart Upscale and fall back on the dummy driver");
             ui.require(!fs::exists(file), "Fallback changed the preference on disk");
+            ui.require(std::size(view_items) == 3 && view_items[0].action == Action::office &&
+                       view_items[1].action == Action::interviews && view_items[2].action == Action::courtroom,
+                       "Missing View commands");
             ui.key(SDLK_S, SDL_KMOD_CTRL);
             ui.require(!first.pending_, "Save offered to write an empty case");
             const auto prior = first.status_;
@@ -198,22 +202,18 @@ struct StoryDriver {
             ui.require(!first.pending_ && !first.panel_pause_ && first.status_ == "The saved game needs Disc 1",
                        "Incomplete case treated as a pending disc selection");
             fs::remove(incomplete);
-            ui.require(std::size(view_items) == 8 && view_items[6].action == Action::ai &&
-                       view_items[7].action == Action::remastered && std::string_view(view_items[7].title) == "Neural Restoration",
-                       "Unexpected View menu entries");
             ui.key(SDLK_V, SDL_KMOD_ALT);
             ui.key(SDLK_END);
-            ui.require(first.menu_ == 2 && first.dropdown(first.menu_).w >=
-                       24 + first.bar_width(view_items[7].title) + 8 + first.bar_width("Active") + 13,
-                       "Neural Restoration overlaps the active indicator");
-            ui.require(first.menu_row_ == 7 && first.menu_item(310, menu_height + menu_padding +
-                       8.5f * menu_row_height) == -1, "Removed controls still respond to input");
-            ui.key(SDLK_UP);
-            ui.key(SDLK_RETURN);
-            ui.require(cue::ViewSettings::load(file).video == ai, "Could not select Smart Upscale");
-            ui.key(SDLK_V, SDL_KMOD_ALT);
-            ui.key(SDLK_END);
-            ui.key(SDLK_RETURN);
+            ui.key(SDLK_DOWN);
+            ui.require(first.menu_row_ == 0, "View did not wrap to Office");
+            // F10 should dismiss the menu and open the in-game overlay.
+            // Both neural modes fall back to Soft with the dummy driver.
+            restoration_keys({SDLK_RIGHT, SDLK_RETURN});
+            ui.key(SDLK_F10);
+            ui.require(first.menu_ == -1 && fs::exists(file) && cue::ViewSettings::load(file).video == ai,
+                       "Could not select Smart Upscale in Settings");
+            restoration_keys({SDLK_RIGHT, SDLK_RIGHT, SDLK_RETURN});
+            ui.key(SDLK_F10);
             ui.require(cue::ViewSettings::load(file).video == remastered &&
                        first.video_filter_.remastered_unavailable() && first.video_filter_.mode() == soft,
                        "Neural Restoration did not retain its preference after fallback");
@@ -224,7 +224,9 @@ struct StoryDriver {
             StoryDriver ui{first, directory, false};
             ui.require(first.video_filter_.remastered_unavailable() && !first.video_filter_.ai_unavailable() &&
                        first.settings_.video == remastered, "Neural Restoration did not retry on restart");
-            first.action(Action::soft);
+            // Explicitly select Soft even though it is already the fallback.
+            restoration_keys({SDLK_LEFT, SDLK_RIGHT, SDLK_RETURN});
+            ui.key(SDLK_F10);
             ui.key(SDLK_F11);
             std::ifstream input(file);
             std::string line;
@@ -239,7 +241,8 @@ struct StoryDriver {
                        (SDL_GetWindowFlags(second.window_.get()) & SDL_WINDOW_FULLSCREEN),
                        "View settings did not survive restart");
             ui.key(SDLK_F11);
-            second.action(Action::original);
+            restoration_keys({SDLK_LEFT, SDLK_RETURN});
+            ui.key(SDLK_F10);
         }
         {
             Launch options;
@@ -254,11 +257,242 @@ struct StoryDriver {
             ui.require(restored.video_filter_.mode() == original &&
                        !(SDL_GetWindowFlags(restored.window_.get()) & SDL_WINDOW_FULLSCREEN),
                        "A launch override overwrote a saved preference");
+            ui.key(SDLK_F8, SDL_KMOD_CTRL);
+            ui.require(restored.video_filter_.mode() == original, "Modified function key changed the filter");
+            ui.key(SDLK_F7);
+            ui.require(restored.video_filter_.mode() == soft && restored.video_filter_.ai_unavailable() &&
+                       cue::ViewSettings::load(file).video == ai && restored.filter_notice_.find("Soft") != std::string::npos,
+                       "F7 lost the requested filter or failed to report the fallback");
+            ui.require(!restored.filter_notice_until_, "The filter notice started before the first frame");
+            restored.render();
+            ui.require(restored.filter_notice_until_ > SDL_GetTicks(), "Missing filter notice");
+            restored.filter_notice_until_ = SDL_GetTicks();
+            restored.render();
+            ui.require(restored.filter_notice_.empty(), "Filter notice did not clear");
+            ui.key(SDLK_F6);
+            ui.require(cue::ViewSettings::load(file).video == soft, "F6 did not persist Soft after a fallback");
+            ui.key(SDLK_F8);
+            ui.require(restored.video_filter_.mode() == soft && restored.video_filter_.remastered_unavailable() &&
+                       cue::ViewSettings::load(file).video == remastered, "F8 did not request Neural Restoration");
+            ui.key(SDLK_V, SDL_KMOD_ALT);
+            ui.key(SDLK_F5, SDL_KMOD_NUM);
+            ui.require(restored.menu_ == -1 && restored.video_filter_.mode() == original &&
+                       cue::ViewSettings::load(file).video == original, "F5 did not switch back to Original");
+            dialog_keys({SDLK_F6, SDLK_ESCAPE});
+            ui.key(SDLK_F10);
+            ui.require(restored.video_filter_.mode() == original && cue::ViewSettings::load(file).video == original,
+                       "Cancel did not discard a filter shortcut in Settings");
+            dialog_keys({SDLK_F6, SDLK_RETURN});
+            ui.key(SDLK_F10);
+            ui.require(restored.video_filter_.mode() == soft && cue::ViewSettings::load(file).video == soft,
+                       "Settings did not apply the filter shortcut");
         }
-        std::ofstream(file) << "video=unknown\ndenoise=invalid\nface_detail=invalid\nunknown=ignored\n";
+        std::ofstream(file) << "layout=unknown\nvideo=unknown\ngpu=bad id\ndenoise=invalid\nface_detail=invalid\nunknown=ignored\n";
         const auto defaults = cue::ViewSettings::load(file);
-        if (defaults.video != ai || defaults.fullscreen)
+        if (defaults.layout != cue::Layout::classic || defaults.video != ai || defaults.display != cue::DisplayMode::windowed || !defaults.gpu.empty())
             throw std::runtime_error("Bad preferences did not recover the defaults");
+        std::ofstream(file) << "fullscreen=on\n";
+        if (cue::ViewSettings::load(file).display != cue::DisplayMode::borderless)
+            throw std::runtime_error("Old fullscreen preference lost");
+        std::ofstream(file) << "display=fullscreen\nmonitor=missing#1\n";
+        const auto exclusive = cue::ViewSettings::load(file);
+        if (!exclusive.save(file) || cue::ViewSettings::load(file).display != cue::DisplayMode::fullscreen ||
+            cue::ViewSettings::load(file).monitor != "missing#1")
+            throw std::runtime_error("Display preferences did not round trip");
+        check_graphics_settings(directory, file);
+    }
+
+    static void dialog_keys(std::initializer_list<SDL_Keycode> keys)
+    {
+        for (auto k : keys) {
+            SDL_Event event{};
+            event.type = SDL_EVENT_KEY_DOWN;
+            event.key.key = k;
+            if (!SDL_PushEvent(&event)) throw std::runtime_error(SDL_GetError());
+        }
+    }
+
+    static void restoration_keys(std::initializer_list<SDL_Keycode> keys, bool forget = false)
+    {
+        dialog_keys({SDLK_TAB});
+        if (forget) dialog_keys({SDLK_SPACE});
+#ifdef _WIN32
+        dialog_keys({SDLK_TAB}); // Windows graphics settings
+#endif
+        dialog_keys({SDLK_TAB});
+        dialog_keys(keys);
+    }
+
+    // Only the startup picker creates a window. Click it at its actual scale.
+    static bool SDLCALL click_settings(void*, SDL_Event* event)
+    {
+        if (event->type != SDL_EVENT_WINDOW_SHOWN) return true;
+        auto* renderer = SDL_GetRenderer(SDL_GetWindowFromEvent(event));
+        int height = 0;
+        if (SDL_GetRenderLogicalPresentation(renderer, nullptr, &height, nullptr)) {
+            const auto click = [&](float x, float y) {
+                SDL_Event e{};
+                e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+                e.button.windowID = event->window.windowID;
+                e.button.button = SDL_BUTTON_LEFT;
+                if (SDL_RenderCoordinatesToWindow(renderer, x, y, &e.button.x, &e.button.y)) SDL_PushEvent(&e);
+            };
+            click(100, 235);          // First hardware row
+            click(561, 164);          // Remember
+            click(500, height - 224); // Filter
+            click(500, height - 107); // Neural Restoration
+            click(500, height - 180); // Video mode
+            click(500, height - 241); // Borderless (menu opens upward)
+            click(510, height - 31);  // Start game
+        }
+        SDL_Event escape{};
+        escape.type = SDL_EVENT_KEY_DOWN;
+        escape.key.key = SDLK_ESCAPE;
+        SDL_PushEvent(&escape); // Close the dialog if the last click missed.
+        return true;
+    }
+
+    static void check_graphics_settings(const fs::path& directory, const fs::path& file)
+    {
+        Launch options;
+        const std::string integrated = "gpu-pci-0000_00_02_0-inteluhdgraphics770";
+        const std::string discrete = "gpu-nvidia-nvidiageforcertx4060";
+        options.devices = {{integrated, "Intel UHD Graphics 770"}, {discrete, "NVIDIA GeForce RTX 4060",true}};
+        auto& cards = options.devices;
+        const auto first = cue::choose_gpu(cards, "");
+        const auto missing = cue::choose_gpu(cards, "gpu-gone");
+        if (!first.prompt || first.index != 2 || !missing.prompt || !missing.missing || missing.index ||
+            cue::choose_gpu(cards, "auto").prompt || cue::choose_gpu({}, "").prompt ||
+            cue::choose_gpu(std::span(cards).first(1), "").prompt)
+            throw std::runtime_error("Invalid graphics setup policy");
+        if (!cue::gpu_mismatch(cards[1], "Mesa Intel(R) UHD Graphics 770") ||
+            cue::gpu_mismatch(cards[1], "NVIDIA GeForce RTX 4060/PCIe/SSE2") ||
+            cue::gpu_mismatch(cards[0], "Mesa Intel(R) UHD Graphics 770 (ADL-S GT1)"))
+            throw std::runtime_error("Active GPU identification failed");
+
+        cue::SettingsDraft draft{};
+        dialog_keys({SDLK_RETURN});
+        if (cue::settings_window(nullptr, cards, draft) != cue::DialogResult::apply ||
+            draft.values.gpu != discrete || !draft.remember || !draft.values.save(file))
+            throw std::runtime_error("First-run GPU choice was lost");
+        std::swap(cards[0], cards[1]);
+        auto saved = cue::ViewSettings::load(file);
+        auto restored = cue::choose_gpu(cards, saved.gpu);
+        if (restored.prompt || restored.index != 1)
+            throw std::runtime_error("GPU preference depended on enumeration order");
+        options.gpu = saved.gpu;
+        options.video = cue::VideoMode::original;
+        Player player(options, file);
+        StoryDriver ui{player, directory, false};
+        dialog_keys({SDLK_DOWN, SDLK_ESCAPE});
+        ui.key(SDLK_F10);
+        ui.require(cue::ViewSettings::load(file).gpu == discrete, "Cancel changed the GPU preference");
+        dialog_keys({SDLK_DOWN, SDLK_RETURN});
+        ui.pointer(SDL_EVENT_MOUSE_BUTTON_UP, settings_button.x + 12, 19);
+        saved = cue::ViewSettings::load(file);
+        ui.require(saved.gpu == integrated && saved.video == cue::VideoMode::ai && player.active_gpu_ == discrete,
+                   "GPU change switched the active device or lost the saved video mode");
+        restoration_keys({SDLK_RIGHT, SDLK_RETURN});
+        ui.key(SDLK_F10);
+        saved = cue::ViewSettings::load(file);
+        ui.require(saved.video == cue::VideoMode::soft && saved.gpu == integrated,
+                   "Changing video lost the GPU preference");
+        restoration_keys({SDLK_LEFT, SDLK_TAB, SDLK_SPACE, SDLK_DOWN, SDLK_RETURN,
+                          SDLK_TAB, SDLK_SPACE, SDLK_END, SDLK_RETURN, SDLK_RETURN}, true);
+        ui.key(SDLK_F10);
+        saved = cue::ViewSettings::load(file);
+        ui.require(saved.gpu.empty() && saved.video == cue::VideoMode::original &&
+                   saved.display == cue::DisplayMode::borderless && !saved.monitor.empty() &&
+                   player.video_filter_.mode() == cue::VideoMode::original,
+                   "Settings did not apply video, fullscreen or ask again");
+
+        const auto fullscreen_id = SDL_GetWindowID(player.window_.get());
+        bool extra_window = false;
+        const SDL_EventFilter watch = [](void* data, SDL_Event* e) {
+            if (e->type == SDL_EVENT_WINDOW_SHOWN) *static_cast<bool*>(data) = true;
+            return true;
+        };
+        ui.require(SDL_AddEventWatch(watch, &extra_window), "Could not watch fullscreen settings");
+        // Escape dismisses the dropdown before cancelling the whole overlay.
+        restoration_keys({SDLK_TAB, SDLK_SPACE, SDLK_END, SDLK_ESCAPE, SDLK_ESCAPE});
+        ui.key(SDLK_F10);
+        ui.require(fullscreen_id == SDL_GetWindowID(player.window_.get()) &&
+                   cue::window_mode(player.window_.get()) == cue::DisplayMode::borderless &&
+                   cue::ViewSettings::load(file).monitor == saved.monitor,
+                   "Closing the overlay changed the fullscreen window or monitor");
+        // The panel is centered in the 800x520 browser canvas. Exercise the
+        // upward-opening list with real fullscreen window coordinates.
+        const auto click = [&](float x, float y) {
+            SDL_Event e{};
+            e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+            e.button.windowID = fullscreen_id;
+            e.button.button = SDL_BUTTON_LEFT;
+            ui.require(SDL_RenderCoordinatesToWindow(player.renderer_.get(), x, y, &e.button.x, &e.button.y)
+                       && SDL_PushEvent(&e), "Could not click the fullscreen panel");
+        };
+#ifdef _WIN32
+        constexpr float offset = 16; // Extra row for Windows Graphics Settings
+#else
+        constexpr float offset = 0;
+#endif
+        click(500, 296+offset); // Video mode
+        click(500, 209+offset); // Windowed
+        click(550, 447+offset); // Save changes
+        dialog_keys({SDLK_ESCAPE}); // Avoid waiting if a hit area regresses.
+        ui.key(SDLK_F10);
+        SDL_RemoveEventWatch(watch, &extra_window);
+        SDL_FlushEvent(SDL_EVENT_KEY_DOWN);
+        ui.require(!extra_window && cue::window_mode(player.window_.get()) == cue::DisplayMode::windowed &&
+                   cue::ViewSettings::load(file).monitor == saved.monitor,
+                   "In-game dropdown opened a separate window or missed the pointer");
+        ui.key(SDLK_F11);
+        ui.require(cue::window_mode(player.window_.get()) == cue::DisplayMode::borderless,
+                   "F11 did not return to the last fullscreen style");
+        ui.key(SDLK_F11);
+        ui.require(cue::window_mode(player.window_.get()) == cue::DisplayMode::windowed,
+                   "F11 did not restore windowed mode");
+
+        cue::SettingsDraft clicked;
+        clicked.values.gpu = "auto";
+        ui.require(SDL_AddEventWatch(click_settings, nullptr), "Could not drive the setup window");
+        const auto result = cue::settings_window(nullptr, cards, clicked);
+        SDL_RemoveEventWatch(click_settings, nullptr);
+        ui.require(result == cue::DialogResult::apply && clicked.values.gpu == discrete && !clicked.remember &&
+                   clicked.values.display == cue::DisplayMode::borderless && clicked.video_selected && clicked.values.video == cue::VideoMode::remastered,
+                   "Graphics setup clicks missed their labels");
+
+        // The game overlay must take input on the original window, including
+        // in fullscreen where the game viewport can be letterboxed.
+        SDL_FlushEvent(SDL_EVENT_KEY_DOWN);
+        ui.key(SDLK_F11);
+        player.render();
+        int w, h;
+        auto* renderer = player.renderer_.get();
+        ui.require(SDL_GetRenderLogicalPresentation(renderer, &w, &h, nullptr), "Missing game canvas");
+#ifdef _WIN32
+        constexpr int panel_height = 468;
+#else
+        constexpr int panel_height = 436;
+#endif
+        const auto press = [&](float x, float y) {
+            SDL_Event e{};
+            e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+            e.button.windowID = fullscreen_id;
+            e.button.button = SDL_BUTTON_LEFT;
+            ui.require(SDL_RenderCoordinatesToWindow(renderer, (w-592)/2+x, (h-panel_height)/2+y,
+                       &e.button.x, &e.button.y) && SDL_PushEvent(&e), "Could not click the overlay");
+        };
+        press(500, panel_height-224);
+        press(500, panel_height-163); // Soft
+        press(500, panel_height-92); // Layout
+        press(500, panel_height-125); // Adaptive
+        press(510, panel_height-31);
+        dialog_keys({SDLK_ESCAPE});
+        ui.key(SDLK_F10);
+        ui.require(cue::ViewSettings::load(file).layout == cue::Layout::adaptive &&
+                   cue::ViewSettings::load(file).video == cue::VideoMode::soft &&
+                   cue::window_mode(player.window_.get()) == cue::DisplayMode::borderless &&
+                   player.video_filter_.mode() == cue::VideoMode::soft, "Fullscreen settings missed in-game clicks");
     }
 
     void pick(FileSelection purpose, int disc, std::vector<fs::path> paths)
@@ -486,15 +720,22 @@ struct StoryDriver {
         fs::remove(recent);
     }
 
+    void start_art_review()
+    {
+        require(SDL_SetWindowSize(player.window_.get(), 1280, 1040), "Review window resize failed");
+        std::ofstream(output / "art.csv") << "scene,first_ms,repeat_ms,builds,hits,neural,portraits,fallback,bytes,evictions,peak_ms,buttons\n";
+    }
+
     // Optional native-driver audit. Render both ways at the same playhead.
     // The source artwork must always retain its original layout and hit areas.
-    void compare_art(const std::string& name)
+    void compare_art(const std::string& name, bool snapshots = true)
     {
         using enum cue::VideoMode;
         if (player.video_filter_.mode()!=original || !player.story_) return;
         const auto buttons = player.story_->buttons;
         const auto shown = player.shown_time_;
         const auto save = [&](const char* suffix) {
+            if (!snapshots) return;
             const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> pixels(
                 SDL_RenderReadPixels(player.renderer_.get(), nullptr), SDL_DestroySurface);
             const auto path = (output / (name + suffix + ".bmp")).string();
@@ -550,6 +791,10 @@ struct StoryDriver {
     void inspect(std::string name)
     {
         player.render();
+        if (capture || review_art) {
+            const auto visit = ++visits[name];
+            if (visit > 1) name += "-" + std::to_string(visit);
+        }
         if (review_art) compare_art(name);
         if (!capture) return;
         const auto path = (output / (name + ".bmp")).string();
@@ -880,6 +1125,9 @@ struct StoryDriver {
         require(player.menu_ == 1 && player.menu_row_ == -1, "Could not slide to Playback");
         pointer(SDL_EVENT_MOUSE_MOTION, 304, 20);
         require(player.menu_ == 2, "Could not slide to View");
+        for (const auto& item : view_items)
+            require(player.dropdown(2).w >= 24 + player.bar_width(item.title) + 8 + player.bar_width(item.shortcut) + 13,
+                    "View label overlaps its shortcut");
         inspect("menu-view");
         pointer(SDL_EVENT_MOUSE_BUTTON_UP, 57, 422);
         require(player.menu_ == -1 && !player.story_playing() && player.story_->game.commands == commands,
@@ -924,20 +1172,36 @@ struct StoryDriver {
         const auto running = player.playing_;
         player.set_playing(false);
         const auto paused = player.playhead();
-        key(SDLK_V, SDL_KMOD_ALT);
-        key(SDLK_END);
-        key(SDLK_UP);
-        key(SDLK_UP);
-        key(SDLK_RETURN);
+        key(SDLK_F6);
+        require(!player.playing_ && player.playhead() == paused && player.shown_time_ == timestamp &&
+                player.texture_->w == 512 && player.prepared_frame_.rgba.empty(), "F6 moved a paused frame");
+        key(SDLK_F5);
+        require(!player.playing_ && player.playhead() == paused && player.shown_time_ == timestamp &&
+                player.texture_->w == 256, "F5 did not restore the paused source frame");
+        dialog_keys({SDLK_ESCAPE});
+        key(SDLK_F10);
+        require(!player.playing_ && player.playhead() == paused && player.shown_time_ == timestamp,
+                "Settings moved a paused frame");
+        restoration_keys({SDLK_RIGHT, SDLK_RETURN});
+        key(SDLK_F10);
         require(player.video_filter_.mode() == cue::VideoMode::soft &&
                 player.texture_->w == 512 && player.texture_->h == 384, "Soft did not refresh paused frame");
         inspect("ruby-street-soft");
-        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 310, 20);
-        pointer(SDL_EVENT_MOUSE_BUTTON_UP, 310, menu_height + menu_padding + 4.5f*menu_row_height);
+        restoration_keys({SDLK_LEFT, SDLK_RETURN});
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, settings_button.x+20, 20);
         require(player.video_filter_.mode() == cue::VideoMode::original && player.texture_->w == 256 &&
                 player.texture_->h == 192 && player.shown_time_ == timestamp && player.playhead() == paused &&
                 !player.playing_, "Original did not restore the same paused frame");
         player.set_playing(running);
+        key(SDLK_F6);
+        require(running && player.playing_ && player.shown_time_ == timestamp && player.texture_->w == 512,
+                "F6 interrupted a playing scene");
+        key(SDLK_F5);
+        require(player.playing_ && player.shown_time_ == timestamp && player.texture_->w == 256,
+                "F5 interrupted a playing scene");
+        dialog_keys({SDLK_ESCAPE});
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP, settings_button.x+20, 20);
+        require(player.playing_ == running && player.shown_time_ == timestamp, "Settings lost playback state");
         inspect("ruby-street");
         auto* renderer = player.renderer_.get();
         SDL_FRect view;
@@ -977,10 +1241,7 @@ struct StoryDriver {
     {
         using namespace routes;
         require(player.story_playing(), "Missing startup");
-        if (review_art) {
-            require(SDL_SetWindowSize(player.window_.get(), 1280, 1040), "Review window resize failed");
-            std::ofstream(output / "art.csv") << "scene,first_ms,repeat_ms,builds,hits,neural,portraits,fallback,bytes,evictions,peak_ms,buttons\n";
-        }
+        if (review_art) start_art_review();
         key(SDLK_P, SDL_KMOD_ALT);
         inspect("menu-playback");
         key(SDLK_RETURN);
@@ -1345,7 +1606,8 @@ int main(int argc, char** argv) try {
     }
     launch.video = cue::VideoMode::original;
     launch.hidden = enabled("--review-art");
-    Player player(launch, {});
+    const storage::SaveStage prefs(output / "story-settings");
+    Player player(launch, prefs.directory / "save");
     player.open_discs(std::array{fs::path(argv[1])});
     StoryDriver{player, output, enabled("--capture"), launch.hidden}.play();
     return 0;

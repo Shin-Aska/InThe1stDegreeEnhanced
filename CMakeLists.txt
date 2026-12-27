@@ -41,7 +41,7 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fsrcnnx.inc"
     DEPENDS "${embed_shader}" "${fsrcnnx}" VERBATIM)
 add_library(cue_runtime STATIC src/cue_movie.cpp src/quicktime_edits.cpp src/story_screen.cpp
     src/case_checkpoint.cpp src/courtroom_rules.cpp src/disc_paths.cpp
-    src/video_filter.cpp src/neural_upscale.cpp src/view_settings.cpp src/graphics_device.cpp src/artwork.cpp
+    src/video_filter.cpp src/neural_upscale.cpp src/view_settings.cpp src/display.cpp src/graphics_device.cpp src/artwork.cpp
     src/scene_composite.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/fsrcnnx.inc")
 target_include_directories(cue_runtime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -51,10 +51,15 @@ target_link_libraries(cue_runtime PUBLIC SDL3::SDL3 disc_case cue_midi ${FFMPEG_
 set(icons "${CMAKE_BINARY_DIR}/artwork")
 set(artwork "${PROJECT_SOURCE_DIR}/packaging/inthe1stdegree.svg")
 set(render_icon "${PROJECT_SOURCE_DIR}/tools/render_icon.py")
-add_custom_command(OUTPUT "${icons}/window_icon.inc" "${icons}/inthe1stdegree.ico" "${icons}/inthe1stdegree.png"
+set(ui_artwork "${icons}/window_icon.inc"
+    "${icons}/inthe1stdegree.ico" "${icons}/inthe1stdegree.png" "${icons}/settings_font.inc")
+add_custom_command(OUTPUT ${ui_artwork}
     COMMAND Python3::Interpreter "${render_icon}" "${artwork}" "${icons}"
     DEPENDS "${render_icon}" "${artwork}" VERBATIM)
-add_custom_target(app-icons DEPENDS "${icons}/window_icon.inc" "${icons}/inthe1stdegree.ico" "${icons}/inthe1stdegree.png")
+add_custom_target(app-icons DEPENDS ${ui_artwork})
+target_sources(cue_runtime PRIVATE src/settings_window.cpp "${icons}/settings_font.inc")
+target_include_directories(cue_runtime PRIVATE "${icons}")
+add_dependencies(cue_runtime app-icons)
 
 add_executable(cue-play WIN32 src/cue_player.cpp)
 target_link_libraries(cue-play PRIVATE cue_runtime)
@@ -67,6 +72,14 @@ if(WIN32)
     set_target_properties(cue-play PROPERTIES OUTPUT_NAME "${PROJECT_NAME}")
     configure_file(packaging/windows.rc.in "${icons}/app.rc" @ONLY)
     target_sources(cue-play PRIVATE "${icons}/app.rc")
+    # The driver reads the hybrid GPU exports before main. Both executables
+    # run the same player, sharing settings, saves and runtime libraries.
+    add_executable(cue-performance WIN32 src/cue_player.cpp src/prefer_discrete.cpp "${icons}/app.rc")
+    target_link_libraries(cue-performance PRIVATE cue_runtime)
+    target_include_directories(cue-performance PRIVATE "${icons}")
+    target_compile_definitions(cue-performance PRIVATE IN1D_VERSION="${PROJECT_VERSION}")
+    set_target_properties(cue-performance PROPERTIES OUTPUT_NAME "${PROJECT_NAME}-Performance")
+    add_dependencies(cue-play cue-performance)
     set_property(SOURCE "${icons}/app.rc" PROPERTY OBJECT_DEPENDS "${icons}/inthe1stdegree.ico")
     file(GLOB fluid_dll CONFIGURE_DEPENDS "${FLUIDSYNTH_ROOT}/bin/*fluidsynth*.dll")
     set(runtime_dlls "$<TARGET_FILE:SDL3::SDL3-shared>" ${fluid_dll})

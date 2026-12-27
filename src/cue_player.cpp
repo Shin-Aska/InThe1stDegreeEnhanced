@@ -4,10 +4,13 @@
 #include "cue_midi.hpp"
 #include "cue_movie.hpp"
 #include "disc_paths.hpp"
+#include "display.hpp"
+#include "menu_theme.hpp"
 #include "mohawk.hpp"
 #include "save_stage.hpp"
 #include "scene_composite.hpp"
 #include "sha256.hpp"
+#include "settings_window.hpp"
 #include "story_screen.hpp"
 #include "video_filter.hpp"
 #include "view_settings.hpp"
@@ -45,6 +48,7 @@ constexpr float canvas_width = 800;
 constexpr float canvas_height = 520;
 constexpr float menu_height = 40;
 constexpr float menu_row_height = 27, menu_padding = 6;
+constexpr SDL_FRect settings_button{343, 0, 139, menu_height};
 constexpr float row_height = 24;
 constexpr int visible_movies = 16;
 constexpr SDL_FRect stage{16, 54, 768, 420};
@@ -288,6 +292,8 @@ struct Launch {
     std::string snapshot;
     double time = 0;
     std::optional<cue::VideoMode> video;
+    std::vector<cue::GraphicsDevice> devices;
+    std::string gpu;
     bool raw = false;
     bool resume = false;
 };
@@ -301,6 +307,8 @@ void usage(std::ostream& out)
            "  --soundfont <bank.sf2>         Override the bundled General MIDI bank\n"
            "  --video <original|soft|ai|remastered>  Visual mode for this session\n"
            "                                 ai = Smart Upscale, remastered = Neural Restoration\n"
+           "  --list-gpus                    List graphics processor IDs and exit\n"
+           "  --gpu <auto|ask|id>            System default, open Settings, or choose a GPU for this session\n"
            "  --asset <disc-number> <id>     Preview an ASET sequence\n"
            "  --scene <archive.mhk> <tBMP> <tPAL> <x> <y> <width> <height>\n"
            "  --raw                         Show the movie without its tape scene\n"
@@ -336,6 +344,10 @@ Launch arguments(int argc, char** argv)
             launch.soundfont = next();
             if (!fs::is_regular_file(path_from_utf8(launch.soundfont)))
                 throw std::runtime_error("SoundFont file not found: " + launch.soundfont);
+        } else if (arg == "--gpu") {
+            launch.gpu = next();
+            if (launch.gpu != "ask" && !cue::valid_gpu_id(launch.gpu))
+                throw std::runtime_error("Expected auto, ask or a GPU ID from --list-gpus");
         } else if (arg == "--video") {
             launch.video = cue::parse_video_mode(next());
             if (!launch.video) throw std::runtime_error("Expected original, soft, ai or remastered for --video");
@@ -564,7 +576,7 @@ void SDLCALL selected_files(void* userdata, const char* const* files, int)
 }
 
 enum class Action { open_disc, new_case, save_case, resume_case, browse, browse_tapes, quit, play_pause, restart,
-                    office, interviews, courtroom, fullscreen, original, soft, ai, remastered };
+                    office, interviews, courtroom, fullscreen, settings };
 
 struct Item { const char* title; const char* shortcut; Action action; };
 constexpr Item file_items[]{{"Open discs...", "Ctrl+O", Action::open_disc}, {"Browse movies", "M", Action::browse},
@@ -572,19 +584,15 @@ constexpr Item file_items[]{{"Open discs...", "Ctrl+O", Action::open_disc}, {"Br
     {"Load case...", "Ctrl+L", Action::resume_case}, {"New case", "Ctrl+N", Action::new_case}, {"Quit", "", Action::quit}};
 constexpr Item playback_items[]{{"Play / Pause", "Space", Action::play_pause}, {"Restart", "R", Action::restart}};
 constexpr Item view_items[]{{"Office", "F2", Action::office}, {"Interviews", "F3", Action::interviews},
-    {"Courtroom", "F4", Action::courtroom}, {"Fullscreen", "F11", Action::fullscreen},
-    {"Original", "", Action::original}, {"Soft", "", Action::soft}, {"Smart Upscale", "", Action::ai},
-    {"Neural Restoration", "", Action::remastered}};
+    {"Courtroom", "F4", Action::courtroom}};
 
 struct Menu { const char* title; SDL_FRect tab; std::span<const Item> items; float dropdown_width = 228; };
 constexpr std::array menus{
-    Menu{"File", {8, 0, 86, menu_height}, file_items},
-    Menu{"Playback", {101, 0, 163, menu_height}, playback_items},
-    Menu{"View", {271, 0, 96, menu_height}, view_items, 252},
+    Menu{"File", {4, 0, 86, menu_height}, file_items},
+    Menu{"Playback", {90, 0, 161, menu_height}, playback_items},
+    Menu{"View", {251, 0, 92, menu_height}, view_items},
 };
-// Colors sampled from the two states of the office shelf artwork.
-constexpr SDL_Color bar_black{0,0,0,255}, bar_blue{12,115,180,255}, bar_red{255,51,0,255};
-constexpr SDL_Color bar_amber{255,156,57,255}, bar_gold{255,224,141,255}, bar_white{255,255,255,255};
+using namespace cue::menu;
 
 class Player {
 #ifdef IN1D_STORY_TEST
@@ -601,25 +609,22 @@ public:
                 SDL_WINDOW_HIDDEN), SDL_DestroyWindow),
           renderer_(window_ ? SDL_CreateRenderer(window_.get(), launch.snapshot.empty() ? nullptr : "software") : nullptr, SDL_DestroyRenderer),
           settings_file_(settings_file), settings_(cue::ViewSettings::load(settings_file)),
+          devices_(launch.devices), active_gpu_(launch.gpu.empty() ? "auto" : launch.gpu),
           disc_file_(disc_file), disc_paths_(cue::DiscPaths::load(disc_file)),
           scene_override_(launch.scene), case_file_(launch.case_file),
           last_case_(case_file_.empty() ? last_case(settings_file) : fs::path{}), soundfont_(launch.soundfont),
           raw_(launch.raw), snapshot_mode_(!launch.snapshot.empty())
     {
         check(window_ && renderer_, "Could not create the player window");
-        static std::uint8_t pixels[] = {
-#include "window_icon.inc"
-        };
-        static_assert(sizeof(pixels) == 64 * 64 * 4);
-        const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> icon(
-            SDL_CreateSurfaceFrom(64, 64, SDL_PIXELFORMAT_RGBA32, pixels, 64 * 4), SDL_DestroySurface);
-        if (icon) SDL_SetWindowIcon(window_.get(), icon.get());
+        set_window_icon(window_.get());
         check(SDL_SetWindowMinimumSize(window_.get(), 640, 416), "Could not set the minimum window size");
         check(SDL_SetRenderLogicalPresentation(renderer_.get(), static_cast<int>(canvas_width), static_cast<int>(canvas_height),
             SDL_LOGICAL_PRESENTATION_LETTERBOX), "Could not set the playback canvas");
         video_filter_.select(launch.video.value_or(settings_.video));
-        if (settings_.fullscreen && !snapshot_mode_ && !SDL_SetWindowFullscreen(window_.get(), true))
-            SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Could not restore fullscreen: %s", SDL_GetError());
+        check_gpu();
+        if (!snapshot_mode_ && !launch.hidden) {
+            cue::apply_display(window_.get(), settings_.display, settings_.monitor);
+        }
     }
 
     void open_saved_discs()
@@ -3157,13 +3162,55 @@ private:
         }
     }
 
+    void check_gpu()
+    {
+        const auto choice = cue::choose_gpu(devices_, active_gpu_);
+        const auto renderer = video_filter_.renderer_name();
+        if (gpu_warning_ || !choice.index || !cue::gpu_mismatch(devices_[choice.index-1], renderer)) return;
+        gpu_warning_ = true;
+        const std::string warning = "Requested " + devices_[choice.index-1].name +
+            ".\nThe graphics driver is using " + std::string(renderer) + ".\n\n"
+            "Open Settings (F10) to review the graphics preference.";
+        SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "%s", warning.c_str());
+        if (!(SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_HIDDEN))
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Graphics processor", warning.c_str(), window_.get());
+    }
+
     void change_mode(cue::VideoMode mode)
     {
         if (mode == video_filter_.mode()) return;
         video_delay_ = 0;
         composite_.reset();
         video_filter_.select(mode);
+        check_gpu();
         if (texture_) refresh_video();
+    }
+
+    void save_settings()
+    {
+        if (!settings_.save(settings_file_))
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Settings",
+                "Could not save your settings. Check the game preferences folder.", window_.get());
+    }
+
+    void switch_filter(const cue::FilterChoice& choice)
+    {
+        close_menu();
+        // Keep the movie clock and audio together while a new filter initializes.
+        const bool resume = playing_ && choice.mode != video_filter_.mode();
+        if (resume) set_playing(false);
+        try {
+            change_mode(choice.mode);
+            settings_.video = choice.mode; // Keep a requested neural mode even if it falls back to Soft.
+            save_settings();
+        } catch (...) {
+            if (resume) set_playing(true);
+            throw;
+        }
+        if (resume) set_playing(true);
+        filter_notice_ = choice.label;
+        if (video_filter_.mode() != choice.mode) filter_notice_ += " unavailable. Using Soft.";
+        filter_notice_until_ = 0;
     }
 
     void close_panel()
@@ -3176,9 +3223,31 @@ private:
         hovered_tab_ = -1;
     }
 
+    void edit_settings(disc::Image* first)
+    {
+        cue::SettingsDraft draft{settings_, !settings_.gpu.empty()};
+        if (draft.values.gpu.empty()) draft.values.gpu = active_gpu_;
+        draft.values.video = video_filter_.mode();
+        const auto prior = cue::window_mode(window_.get());
+        draft.values.display = prior;
+        const auto response = cue::settings_window(window_.get(), devices_, draft, active_gpu_,
+                                                   &video_filter_, first, [this] { render(); });
+        if (response == cue::DialogResult::quit) running_ = false;
+        if (response != cue::DialogResult::apply) return;
+        if (draft.values.display != prior || draft.monitor_selected)
+            draft.values.display = cue::apply_display(window_.get(), draft.values.display, draft.values.monitor);
+        if (prior != cue::DisplayMode::windowed) last_fullscreen_ = prior;
+        if (draft.video_selected) change_mode(draft.values.video);
+        else draft.values.video = settings_.video; // Preserve a fallback or one-session override.
+        if (!draft.remember) draft.values.gpu.clear();
+        settings_ = draft.values;
+        save_settings();
+    }
+
     void open_panel(Action command)
     {
         if (pending_) return;
+        filter_notice_.clear();
         if (office_) office_->scroll_press.reset();
         if (story_) story_->mouse = {-1,-1};
         hovered_tab_ = -1;
@@ -3186,11 +3255,18 @@ private:
         try {
             if (playing_) set_playing(false);
             if (panel_pause_->music_only) SDL_PauseAudioStreamDevice(music_->output.get());
-            choose_case(command == Action::save_case);
+            if (command == Action::save_case || command == Action::resume_case) {
+                choose_case(command == Action::save_case);
+                return;
+            }
+            auto* first = find_disc(media_, 1);
+            auto* image = first ? &first->image : nullptr;
+            edit_settings(image);
         } catch (...) {
             close_panel();
             throw;
         }
+        close_panel();
     }
 
     void action(Action command)
@@ -3232,6 +3308,7 @@ private:
             selection_ = scroll_ = 0;
             break;
         case Action::quit: running_ = false; break;
+        case Action::settings: open_panel(command); break;
         case Action::play_pause:
             if (scene_sequence_ || (interview_ && interview_->turn)) {
                 set_playing(!playing_);
@@ -3274,26 +3351,11 @@ private:
             else show_interviews(mohawk::InterviewLocation::courtroom);
             break;
         case Action::fullscreen: {
-            const bool fullscreen = !(SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_FULLSCREEN);
-            check(SDL_SetWindowFullscreen(window_.get(), fullscreen), "Could not switch fullscreen");
-            settings_.fullscreen = fullscreen;
+            const auto prior = cue::window_mode(window_.get());
+            if (prior != cue::DisplayMode::windowed) last_fullscreen_ = prior;
+            const auto next = prior == cue::DisplayMode::windowed ? last_fullscreen_ : cue::DisplayMode::windowed;
+            settings_.display = cue::apply_display(window_.get(), next, settings_.monitor);
             settings_.save(settings_file_);
-            break;
-        }
-        case Action::original: case Action::soft: case Action::ai: case Action::remastered: {
-            const auto mode = command == Action::original ? cue::VideoMode::original :
-                              command == Action::soft ? cue::VideoMode::soft :
-                              command == Action::ai ? cue::VideoMode::ai : cue::VideoMode::remastered;
-            // Selecting an already active fallback or command-line override
-            // is also an explicit preference for the next session.
-            settings_.video = mode;
-            settings_.save(settings_file_);
-            if (mode == video_filter_.mode()) break;
-            // First shader compilation can take longer than a video frame.
-            const bool resume = playing_ && (mode == cue::VideoMode::ai || mode == cue::VideoMode::remastered);
-            if (resume) set_playing(false);
-            change_mode(mode);
-            if (resume) set_playing(true);
             break;
         }
         }
@@ -3328,8 +3390,9 @@ private:
     void point_menu(float x, float y)
     {
         hovered_tab_ = menu_tab(x, y);
+        if (contains(settings_button, x, y)) hovered_tab_ = int(menus.size());
         if (menu_ < 0) return;
-        if (hovered_tab_ >= 0) menu_ = hovered_tab_;
+        if (hovered_tab_ >= 0 && hovered_tab_ < int(menus.size())) menu_ = hovered_tab_;
         menu_row_ = menu_item(x, y);
     }
 
@@ -3373,6 +3436,7 @@ private:
 
     void click(float x, float y)
     {
+        if (contains(settings_button, x, y)) { action(Action::settings); return; }
         if (const int tab = menu_tab(x, y); tab >= 0) {
             menu_ = menu_ == tab ? -1 : tab;
             menu_row_ = -1;
@@ -3385,10 +3449,11 @@ private:
             return;
         }
         if (story_visible()) {
+            const SDL_FRect picture = SDL_FRect{0,40,640,480};
             const int index = story_->hit(x, y);
             if (index >= 0) story_button(story_->buttons.at(index));
-            else if (story_playing() && contains({0, 40, 640, 480}, x, y)) interrupt_story_asset();
-            else if (active_tape() && contains({0, 40, 640, 480}, x, y)) interrupt_tape();
+            else if (story_playing() && contains(picture, x, y)) interrupt_story_asset();
+            else if (active_tape() && contains(picture, x, y)) interrupt_tape();
             return;
         }
         if (showing_trial_opening()) {
@@ -3457,6 +3522,11 @@ private:
     void key(const SDL_KeyboardEvent& event)
     {
         if (event.repeat && !(document_ready() && document_key(event.key))) return;
+        if (const auto filter = cue::filter_shortcut(event.key, event.mod)) {
+            switch_filter(cue::filter_choices[*filter]);
+            return;
+        }
+        if (event.key == SDLK_F10) { action(Action::settings); return; }
         if ((event.mod & SDL_KMOD_CTRL) && event.key == SDLK_O) { action(Action::open_disc); return; }
         if ((event.mod & SDL_KMOD_CTRL) && event.key == SDLK_N) { action(Action::new_case); return; }
         if ((event.mod & SDL_KMOD_CTRL) && event.key == SDLK_S) { action(Action::save_case); return; }
@@ -3829,7 +3899,8 @@ private:
     void bar_status(std::string label, float right)
     {
         if (label.empty()) return;
-        const float limit = right - menus.back().tab.x - menus.back().tab.w - 14;
+        const float limit = right-settings_button.x-settings_button.w-6;
+        if (limit < bar_width("...")) return;
         if (bar_width(label) > limit) {
             while (!label.empty() && bar_width(label)+bar_width("...") > limit) label.pop_back();
             label += "...";
@@ -3852,28 +3923,34 @@ private:
 
     void render_menu_bar()
     {
-        fill_rect({0, 0, story_layout_ ? 640.f : canvas_width, menu_height}, bar_black);
-        for (int i = 0; i < int(menus.size()); ++i) {
-            const auto& tab = menus[i].tab;
-            const bool active = menu_ == i;
-            const bool hot = menu_ < 0 && hovered_tab_ == i;
+        fill_rect({0,0,story_layout_ ? 640.f : canvas_width,menu_height},bar_black);
+        const auto heading = [&](SDL_FRect tab, std::string_view title, bool active, bool hot) {
             const auto ink = active ? bar_gold : hot ? bar_white : bar_amber;
             fill_rect({tab.x+14, 6, 14, 28}, active ? bar_red : bar_blue);
             if (story_) {
-                story_->menu_heading(tab.x+9, menus[i].title, ink);
+                story_->menu_heading(tab.x+9, title, ink);
             } else {
                 std::string spaced;
-                for (unsigned char c : std::string_view(menus[i].title)) {
+                for (unsigned char c : title) {
                     spaced += char(std::toupper(c));
                     spaced += ' ';
                 }
                 text(tab.x+17, 16, spaced, ink);
             }
+            return ink;
+        };
+        for (int i = 0; i < int(menus.size()); ++i) {
+            const auto tab = menus[i].tab;
+            const bool active = menu_ == i;
+            const auto ink = heading(tab, menus[i].title, active, menu_ < 0 && hovered_tab_ == i);
             const float x = tab.x+tab.w-17, base = active ? 23.f : 18.f, tip = active ? 18.f : 23.f;
             const SDL_FColor tint{ink.r/255.f, ink.g/255.f, ink.b/255.f, 1};
             const SDL_Vertex arrow[]{{{x,base},tint,{}}, {{x+10,base},tint,{}}, {{x+5,tip},tint,{}}};
             check(SDL_RenderGeometry(renderer_.get(), nullptr, arrow, 3, nullptr, 0), "Could not draw the menu arrow");
         }
+        // Settings opens directly, so it has no drop-down arrow.
+        const bool hot = hovered_tab_ == int(menus.size());
+        heading(settings_button,"Settings",false,hot);
         if (!story_layout_ && !media_.empty())
             bar_status(media_.size() == 2 ? "Discs 1 & 2" : media_.front()->image.volume_label(), 781);
     }
@@ -3889,27 +3966,18 @@ private:
             const auto& item = items[i];
             const float y = box.y + menu_padding + i*menu_row_height;
             const bool hot = menu_row_ == i;
-            if (item.action == Action::save_case || item.action == Action::quit || item.action == Action::fullscreen ||
-                item.action == Action::original)
-                fill_rect({box.x+12, y-1, box.w-24, 1}, {83,49,20,255});
+            if (item.action == Action::save_case || item.action == Action::quit)
+                fill_rect({box.x+12, y-1, box.w-24, 1}, bar_rule);
             if (hot) {
-                fill_rect({box.x+2, y, box.w-4, menu_row_height-1}, {6,49,78,255});
+                fill_rect({box.x+2, y, box.w-4, menu_row_height-1}, bar_hover);
                 if (story_) story_->draw(102, box.x+7, y+3);
                 else text(box.x+9, y+9, ">", bar_red);
             }
             bar_text(box.x+24, y+6, item.title, hot ? bar_white : bar_gold);
             const float right = box.x + box.w - 13;
             const auto ink = hot ? bar_gold : bar_amber;
-            std::string_view value = item.shortcut;
-            const auto mode = video_filter_.mode();
-            if ((item.action == Action::original && mode == cue::VideoMode::original) ||
-                (item.action == Action::soft && mode == cue::VideoMode::soft) ||
-                (item.action == Action::ai && mode == cue::VideoMode::ai) ||
-                (item.action == Action::remastered && mode == cue::VideoMode::remastered)) value = "Active";
-            if (item.action == Action::ai && video_filter_.ai_unavailable()) value = "N/A";
-            if (item.action == Action::remastered && video_filter_.remastered_unavailable()) value = "N/A";
-            if (story_) story_->menu_shortcut(right, y+6, value, ink);
-            else bar_text(right-bar_width(value), y+6, value, ink);
+            if (story_) story_->menu_shortcut(right, y+6, item.shortcut, ink);
+            else bar_text(right-bar_width(item.shortcut), y+6, item.shortcut, ink);
         }
     }
 
@@ -3924,7 +3992,7 @@ private:
         check(SDL_RenderClear(renderer_.get()), "Could not clear the playback canvas");
         render_menu_bar();
 
-        fill_rect(stage, {5, 8, 12, 255});
+        if (!story_layout_) fill_rect(stage, {5, 8, 12, 255});
         if (story_layout_) {
             render_story();
         } else if (showing_trial_opening()) {
@@ -3969,6 +4037,18 @@ private:
             if (movie_ || scene_sequence_ || playing_question_prompt()) text(712, 486, playing_ ? "Playing" : "Paused", {240, 183, 106, 255});
         }
 
+        if (!filter_notice_.empty() && menu_ < 0) {
+            // Start the timer after the first frame's artwork has been processed.
+            const auto now = SDL_GetTicks();
+            if (!filter_notice_until_) filter_notice_until_ = now + 1600;
+            if (now >= filter_notice_until_) filter_notice_.clear();
+            else {
+                const float width = float(bar_width(filter_notice_)) + 22;
+                fill_rect({8,48,width,30},bar_black);
+                fill_rect({8,48,3,30},bar_amber);
+                bar_text(20,55,filter_notice_,bar_gold);
+            }
+        }
         if (menu_ >= 0) render_dropdown();
     }
 
@@ -3976,8 +4056,14 @@ private:
     Renderer renderer_{nullptr, SDL_DestroyRenderer};
     fs::path settings_file_;
     cue::ViewSettings settings_;
+    std::string filter_notice_;
+    Uint64 filter_notice_until_ = 0;
     struct PanelPause { Uint64 opened; bool playing, music_only; };
     std::optional<PanelPause> panel_pause_;
+    cue::DisplayMode last_fullscreen_ = cue::DisplayMode::borderless;
+    std::vector<cue::GraphicsDevice> devices_;
+    std::string active_gpu_;
+    bool gpu_warning_ = false;
     fs::path disc_file_;
     cue::DiscPaths disc_paths_;
     cue::VideoFilter video_filter_;
@@ -4047,6 +4133,70 @@ private:
 #ifdef IN1D_STORY_TEST
 #include "test_story_player.hpp"
 #else
+static std::optional<int> configure_graphics(Launch& launch, const fs::path& file, int argc, char** argv)
+{
+    const auto* driver = SDL_getenv("SDL_VIDEO_DRIVER");
+    const bool interactive = launch.snapshot.empty() && !launch.hidden &&
+        (!driver || (std::string_view(driver) != "dummy" && std::string_view(driver) != "offscreen"));
+    if (!interactive && (launch.gpu.empty() || launch.gpu == "ask")) {
+        launch.gpu = "auto";
+        return {};
+    }
+
+    launch.devices = cue::graphics_devices();
+    const auto saved = cue::ViewSettings::load(file);
+    const bool ask = launch.gpu == "ask";
+    const bool explicit_gpu = !ask && !launch.gpu.empty();
+    if (!explicit_gpu) launch.gpu = saved.gpu;
+    auto choice = cue::choose_gpu(launch.devices, launch.gpu);
+    const bool picker = interactive && !explicit_gpu && (ask || choice.prompt);
+    if (picker) {
+        const Sdl setup(false);
+        cue::SettingsDraft draft{saved};
+        if (launch.video) draft.values.video = *launch.video;
+        // Setup must also work before the user has ever selected a disc.
+        std::optional<disc::Image> theme;
+        const auto first = launch.disc.empty() ? cue::DiscPaths::load(user_file("discs.ini")).first : launch.disc;
+        for (const auto& path : {first, launch.additional_disc}) {
+            if (path.empty()) continue;
+            try {
+                theme.emplace(path);
+                if (theme->volume_label() == "1STDEGREE1") break;
+                theme.reset();
+            } catch (const std::exception&) {
+                // The normal disc picker will handle offline/missing images.
+            }
+        }
+        if (cue::settings_window(nullptr, launch.devices, draft, {}, nullptr, theme ? &*theme : nullptr)
+            != cue::DialogResult::apply) return 0;
+        launch.gpu = draft.values.gpu;
+        if (!draft.remember) draft.values.gpu.clear();
+        if (!draft.video_selected) draft.values.video = saved.video;
+        else launch.video = draft.values.video;
+        if (!draft.values.save(file))
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Settings",
+                "Could not save your settings. This choice will apply for this session.", nullptr);
+        choice = cue::choose_gpu(launch.devices, launch.gpu);
+    }
+    if (choice.missing) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "GPU %s unavailable. Using the system default.", launch.gpu.c_str());
+    }
+    if (!choice.index) {
+        launch.gpu = "auto";
+        return {};
+    }
+    try {
+        return cue::start_on_gpu(launch.devices[choice.index-1], picker, argc, argv,
+                                 launch.video ? cue::video_mode_name(*launch.video) : nullptr);
+    } catch (const std::exception& error) {
+        launch.gpu = "auto";
+        const std::string message = std::string("Using the system default. ") + error.what();
+        SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "%s", message.c_str());
+        if (interactive) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Graphics processor", message.c_str(), nullptr);
+        return {};
+    }
+}
+
 int main(int argc, char** argv)
 {
     try {
@@ -4054,9 +4204,17 @@ int main(int argc, char** argv)
             usage(std::cout);
             return 0;
         }
-        const auto launch = arguments(argc, argv);
+        if (argc == 2 && std::string_view(argv[1]) == "--list-gpus") {
+            std::cout << "auto\tSystem default\n";
+            for (const auto& device : cue::graphics_devices())
+                std::cout << device.id << '\t' << device.name << '\n';
+            return 0;
+        }
+        auto launch = arguments(argc, argv);
+        const auto file = user_file("view.ini");
+        if (auto result = configure_graphics(launch, file, argc, argv)) return *result;
         const Sdl sdl(launch.snapshot.empty());
-        Player player(launch, user_file("view.ini"), launch.snapshot.empty() ? user_file("discs.ini") : fs::path{});
+        Player player(launch, file, launch.snapshot.empty() ? user_file("discs.ini") : fs::path{});
         if (!launch.disc.empty()) {
             const std::array paths{launch.disc, launch.additional_disc};
             player.open_discs(std::span{paths}.first(launch.additional_disc.empty() ? 1 : 2),

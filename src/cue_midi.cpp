@@ -24,7 +24,7 @@ std::string sound_bank(fluid_settings_t* settings)
 {
     if (const char* custom = SDL_getenv("IN1D_SOUNDFONT"); custom && *custom) return custom;
     if (const auto* base = SDL_GetBasePath()) {
-        const auto root = std::filesystem::u8path(base);
+        const std::filesystem::path root(std::u8string(base, base + SDL_strlen(base)));
         for (const auto& folder : {root, root.parent_path().parent_path() / "share" / "inthe1stdegreeenhanced"}) {
             const auto bank = folder / "soundfonts" / "GeneralUser-GS.sf2";
             if (std::filesystem::is_regular_file(bank)) {
