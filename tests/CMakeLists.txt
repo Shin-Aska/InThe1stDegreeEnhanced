@@ -61,9 +61,16 @@ add_test(NAME mohawk.trial-opening COMMAND test-mohawk_scenes "${disc1}" "${disc
 add_test(NAME cue-play.midi COMMAND test-cue_midi "${disc1}" "${disc2}")
 
 add_test(NAME cue-play.story-player COMMAND test-story-player "${disc1}" "${CMAKE_BINARY_DIR}/story-test")
+add_test(NAME cue-play.reply-screens COMMAND test-story-player "${disc1}" "${CMAKE_BINARY_DIR}/reply-test"
+    --test-replies "${disc2}" "${CMAKE_CURRENT_SOURCE_DIR}/reply_routes.txt")
 add_test(NAME cue-play.disc-paths COMMAND test-story-player "${disc1}" "${CMAKE_BINARY_DIR}/disc-paths-test"
     --test-discs "${disc2}")
-set_tests_properties(cue-play.story-player cue-play.disc-paths PROPERTIES
+add_test(NAME cue-play.layouts COMMAND test-story-player "${disc1}" "${CMAKE_BINARY_DIR}/layout-test"
+    --test-layouts "${disc2}")
+add_test(NAME cue-play.ultrawide-replies COMMAND test-story-player "${disc1}" "${CMAKE_BINARY_DIR}/wide-reply-test"
+    --test-replies "${disc2}" "${CMAKE_CURRENT_SOURCE_DIR}/reply_routes.txt" --ultrawide)
+set_tests_properties(cue-play.story-player cue-play.reply-screens cue-play.disc-paths cue-play.layouts
+    cue-play.ultrawide-replies PROPERTIES
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software")
 
 set(player_test "${CMAKE_CURRENT_SOURCE_DIR}/test_cue_play.py")

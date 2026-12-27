@@ -85,14 +85,46 @@ void Screen::rect(SDL_FRect box, SDL_Color c)
     check(SDL_RenderFillRect(renderer, &box));
 }
 
-void Screen::draw(Id bitmap, float x, float y)
+SDL_Point Screen::dimensions(Id bitmap) const
 {
     auto* t = images.at(bitmap).get();
-    const SDL_FRect dest{x, y, float(t->w), float(t->h)};
-    check(artwork->draw(images.at(bitmap), nullptr, dest));
+    return {t->w, t->h};
 }
 
-void Screen::print(float x, float y, std::string_view value, SDL_Color c, bool big)
+void Screen::draw(Id bitmap, SDL_FRect destination)
+{
+    check(artwork->draw(images.at(bitmap), nullptr, destination));
+}
+
+void Screen::draw(Id bitmap, float x, float y)
+{
+    const auto size = dimensions(bitmap);
+    draw(bitmap, {x, y, float(size.x), float(size.y)});
+}
+
+void Screen::load_portraits(disc::Image& disc)
+{
+    // The question cutaways have close-ups of all three office witnesses.
+    // Load these from Disc 1 only when the new witness chooser is opened.
+    constexpr SDL_Rect faces[]{{64, 51, 143, 143}, {80, 41, 95, 95}, {23, 59, 164, 164}};
+    if (images.contains(portraits[2])) return;
+    mohawk::Archive art(disc.open_file("RSRC1/AL236_1.MHK"));
+    for (int i = 0; i < 3; ++i) {
+        mohawk::IndexedPalette palette{};
+        mohawk::apply_palette(palette, art.read("tPAL", game.data->profile.interviews[i].palette));
+        const auto image = mohawk::decode_bitmap(art.read("tBMP", portraits[i]));
+        const auto r = faces[i];
+        if (image.width < r.x+r.w || image.height < r.y+r.h) continue;
+        mohawk::Bitmap face{r.w, r.h, {}};
+        for (int y = r.y; y < r.y+r.h; ++y) {
+            const auto first = image.pixels.begin() + y*image.width + r.x;
+            face.pixels.insert(face.pixels.end(), first, first+r.w);
+        }
+        images.emplace(portraits[i], upload(renderer, face, palette, cue::ArtKind::evidence));
+    }
+}
+
+void Screen::print(float x, float y, std::string_view value, SDL_Color c, bool big, float size)
 {
     const Font& font = big ? large : normal;
     const auto& atlas = images.at(big ? 1 : 0);
@@ -105,13 +137,13 @@ void Screen::print(float x, float y, std::string_view value, SDL_Color c, bool b
         if (w == 0) continue;
         const float h = float(font.atlas.height);
         const SDL_FRect src{scale*font.x[n], 0, scale*w, scale*h};
-        const SDL_FRect dest{x, y, w, h};
+        const SDL_FRect dest{x, y, size*w, size*h};
         check(SDL_RenderTexture(renderer, sheet, &src, &dest));
-        x += w;
+        x += dest.w;
     }
 }
 
-void Screen::menu_heading(float x, std::string_view label, SDL_Color ink)
+void Screen::menu_heading(float x, std::string_view label, SDL_Color ink, float top)
 {
     // Scale just the initial, as on the lower shelf labels. The other
     // letters stay on the original THEMES18 pixel grid.
@@ -120,10 +152,10 @@ void Screen::menu_heading(float x, std::string_view label, SDL_Color ink)
     auto* atlas = artwork->texture(heading);
     const float scale = atlas == heading.get() ? 1.f : 2.f;
     const SDL_FRect src{scale*large.x[first], 0, scale*large.width[first], scale*large.atlas.height};
-    const SDL_FRect initial{x, 8, 18, 25};
+    const SDL_FRect initial{x, top + 8, 18, 25};
     check(SDL_SetTextureColorMod(atlas, ink.r, ink.g, ink.b));
     check(SDL_RenderTexture(renderer, atlas, &src, &initial));
-    print(x+21, 12, theme_label(label.substr(1)), ink, true);
+    print(x+21, top + 12, theme_label(label.substr(1)), ink, true);
 }
 
 void Screen::menu_shortcut(float right, float y, std::string_view label, SDL_Color ink)

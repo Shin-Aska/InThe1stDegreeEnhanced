@@ -39,7 +39,7 @@ set(embed_shader "${PROJECT_SOURCE_DIR}/tools/embed_fsrcnnx.py")
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fsrcnnx.inc"
     COMMAND Python3::Interpreter "${embed_shader}" "${fsrcnnx}" "${CMAKE_CURRENT_BINARY_DIR}/fsrcnnx.inc"
     DEPENDS "${embed_shader}" "${fsrcnnx}" VERBATIM)
-add_library(cue_runtime STATIC src/cue_movie.cpp src/quicktime_edits.cpp src/story_screen.cpp
+add_library(cue_runtime STATIC src/cue_movie.cpp src/quicktime_edits.cpp src/story_screen.cpp src/wide_screen.cpp
     src/case_checkpoint.cpp src/courtroom_rules.cpp src/disc_paths.cpp
     src/video_filter.cpp src/neural_upscale.cpp src/view_settings.cpp src/display.cpp src/graphics_device.cpp src/artwork.cpp
     src/scene_composite.cpp
@@ -51,11 +51,12 @@ target_link_libraries(cue_runtime PUBLIC SDL3::SDL3 disc_case cue_midi ${FFMPEG_
 set(icons "${CMAKE_BINARY_DIR}/artwork")
 set(artwork "${PROJECT_SOURCE_DIR}/packaging/inthe1stdegree.svg")
 set(render_icon "${PROJECT_SOURCE_DIR}/tools/render_icon.py")
-set(ui_artwork "${icons}/window_icon.inc"
+set(ui_artwork "${icons}/window_icon.inc" "${icons}/case_bridge.inc" "${icons}/case_tools.inc"
     "${icons}/inthe1stdegree.ico" "${icons}/inthe1stdegree.png" "${icons}/settings_font.inc")
 add_custom_command(OUTPUT ${ui_artwork}
     COMMAND Python3::Interpreter "${render_icon}" "${artwork}" "${icons}"
-    DEPENDS "${render_icon}" "${artwork}" VERBATIM)
+    DEPENDS "${render_icon}" "${artwork}" "${PROJECT_SOURCE_DIR}/packaging/case-bridge.png"
+            "${PROJECT_SOURCE_DIR}/packaging/case-tools.svg" VERBATIM)
 add_custom_target(app-icons DEPENDS ${ui_artwork})
 target_sources(cue_runtime PRIVATE src/settings_window.cpp "${icons}/settings_font.inc")
 target_include_directories(cue_runtime PRIVATE "${icons}")

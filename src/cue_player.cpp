@@ -134,6 +134,7 @@ struct SceneCue {
     std::uint16_t entry_music = 0;
     // A spoken question and the steps in its answer share one ASET callback.
     bool starts_asset = false;
+    story::Id question = 0;
 };
 
 enum class SceneDestination { courtroom, interview_followup, verdict, asset_preview, disc_story };
@@ -403,7 +404,7 @@ struct DocumentBar {
     SDL_FRect up, track, down, thumb;
     float travel;
 
-    DocumentBar(const story::DocumentLayout& doc, const OfficeDesk& desk)
+    DocumentBar(const story::DocumentLayout& doc, const OfficeDesk& desk, const SDL_FRect* page = nullptr)
         : layout(doc), limit(std::max(0, desk.document->h - doc.height)),
           steps((limit + doc.step - 1) / doc.step),
           position(desk.document_y >= limit ? steps : int(desk.document_y) / doc.step),
@@ -412,6 +413,13 @@ struct DocumentBar {
           down{up.x, track.y + track.h, 15, 16},
           thumb{up.x + 1, track.y + 1, 13, 15}, travel(track.h - thumb.h - 2)
     {
+        if (page) {
+            up = {page->x+page->w+2, page->y+2, 15, 16};
+            track = {up.x, up.y+16, 15, page->h-36};
+            down = {up.x, track.y+track.h, 15, 16};
+            thumb = {up.x+1, track.y+1, 13, 15};
+            travel = track.h-thumb.h-2;
+        }
         if (steps) thumb.y += std::round(travel * position / steps);
     }
 
@@ -442,14 +450,6 @@ bool within_canvas(const SDL_Rect& area, int width, int height)
 {
     return area.x >= 0 && area.y >= 0 && area.w > 0 && area.h > 0 && area.x <= width && area.y <= height &&
         area.w <= width - area.x && area.h <= height - area.y;
-}
-
-SDL_FRect fit(float width, float height, const SDL_FRect& bounds)
-{
-    const auto scale = std::min(bounds.w / width, bounds.h / height);
-    const auto w = width * scale;
-    const auto h = height * scale;
-    return {bounds.x + (bounds.w - w) / 2, bounds.y + (bounds.h - h) / 2, w, h};
 }
 
 SDL_FRect cover_source(float width, float height, const SDL_FRect& destination)
@@ -623,6 +623,7 @@ public:
         video_filter_.select(launch.video.value_or(settings_.video));
         check_gpu();
         if (!snapshot_mode_ && !launch.hidden) {
+            fit_default_window(settings_.layout);
             cue::apply_display(window_.get(), settings_.display, settings_.monitor);
         }
     }
@@ -1568,7 +1569,7 @@ private:
         show_scene_cue();
     }
 
-    void play_story(const story::Reel& reel, ReelMode mode)
+    void play_story(const story::Reel& reel, ReelMode mode, story::Id question = 0)
     {
         SceneSequence seq{SceneDestination::disc_story};
         for (const auto& clip : reel) {
@@ -1592,6 +1593,12 @@ private:
                 if (!step.midi) step.midi = game.transition_music(clip.disc, clip.asset);
             }
             if (first_cue < seq.cues.size()) seq.cues[first_cue].starts_asset = true;
+            // Only the first clip is the answer. A follow-up scene, such as a
+            // witness leaving, should no longer carry the question on screen.
+            if (question) {
+                for (auto& cue : seq.cues) cue.question = question;
+                question = 0;
+            }
         }
         // Keep the witness visible while the prosecutor reads a question.
         if (seq.cues.empty() || seq.cues.front().asset != 0) {
@@ -1630,7 +1637,7 @@ private:
         if (story_->heard.contains(command) && !reel.empty()) reel.front().prompt = 0;
         story_->next.emplace(std::move(next));
         try {
-            play_story(reel, ReelMode::turn);
+            play_story(reel, ReelMode::turn, story_->game.data->questions.contains(command) ? command : 0);
         } catch (...) {
             cancel_story_reel();
             throw;
@@ -1681,6 +1688,8 @@ private:
         case A::tapes: story_shelf(OfficeShelf::tapes); break;
         case A::documents: story_shelf(OfficeShelf::documents); break;
         case A::collection: case A::document:
+            // The widescreen case file allows switching collections directly.
+            if (button.action == A::collection && office_->collection) set_office_shelf(OfficeShelf::tapes);
             tapes_left_.clear();
             open_office_row(value);
             if (button.action == A::collection) restore_story_art();
@@ -1730,6 +1739,8 @@ private:
             restore_story_art();
             break;
         case A::skip: interrupt_story_asset(); break;
+        case A::play_pause: action(Action::play_pause); break;
+        case A::restart: action(Action::restart); break;
         case A::replay: play_story(g.ending, ReelMode::replay); break;
         case A::credits: {
             SceneSequence seq{SceneDestination::disc_story};
@@ -1882,27 +1893,44 @@ private:
         const auto& g = story_->game;
         const bool playing = story_playing();
         const bool tape = !playing && movie_ && office_->shelf == OfficeShelf::tapes;
-        const SDL_FRect canvas{0, 40, 640, 480};
-        fill_rect(canvas, {0, 0, 0, 255});
+        const bool wide = canvas_.x != 640;
+        const story::Id question = playing ? scene_sequence_->cues.at(scene_sequence_->current).question : 0;
+        // Lay out the picture once in logical units. All restored textures go
+        // straight to the output, including the foreground of a held pose.
+        const auto place = [&](SDL_FRect original, bool full = false, bool document = false) {
+            if (!wide) return original;
+            // Hold the interview framing through the answer. Other movies can
+            // use the entire picture area now that the keys live on the buttons.
+            const bool movie = playing && !story_->previewing && (!question || original.w < 1.7f*original.h);
+            wide_.arrange(canvas_.x,original.w,original.h,full || movie,document);
+            return wide_.picture;
+        };
+        if (!wide) fill_rect({0, 40, 640, 480},bar_black);
         if (reel_mode_ == ReelMode::credits) {
-            story_->draw(scene_sequence_->cues.at(scene_sequence_->current).asset, 0, 40);
+            const auto bitmap = scene_sequence_->cues.at(scene_sequence_->current).asset;
+            const auto size = story_->dimensions(bitmap);
+            story_->draw(bitmap, place({0,40,float(size.x),float(size.y)},true));
         } else if (!playing && g.phase == Phase::result && !g.directed_acquittal) {
             const auto& p = g.data->profile.end_title;
-            story_->draw(p.background, float(p.x+p.shift), 40.f+p.y);
-            if (!title_) fill_rect({0, 360, 640, 160}, {0, 0, 0, 255});
+            const auto size = story_->dimensions(p.background);
+            story_->draw(p.background,place({float(p.x+p.shift),40.f+p.y,float(size.x),float(size.y)},title_));
+            if (!wide && !title_) fill_rect({0, 360, 640, 160}, bar_black);
         } else if (title_) {
             const auto& p = g.data->profile.title;
             const SDL_FRect dest{float(p.x+p.shift), 40.f+p.y, float(story_art_->w), float(story_art_->h)};
-            check(artwork_.draw(story_art_, nullptr, dest), "Could not draw title");
+            check(artwork_.draw(story_art_, nullptr, place(dest,true)), "Could not draw title");
         } else if (office_->document && !playing) {
+            place({0,0,float(office_->document->w),document_view_height()},true,true);
             render_document();
         } else if (tape && background_ && !story_layers_.empty()) {
             // Match the collection still exactly while switching to moving footage.
             const auto& r = story_layers_.front().position;
-            const SDL_FRect dest{float(r.x), 40.f+r.y, float(r.w), float(r.h)};
+            const auto dest = place({float(r.x), 40.f+r.y, float(r.w), float(r.h)});
             check(artwork_.draw(background_, nullptr, dest), "Could not draw tape backdrop");
             if (texture_) {
-                const SDL_FRect movie{float(r.x+aperture_.x), 40.f+aperture_.y, float(aperture_.w), float(aperture_.h)};
+                const float scale = dest.w/r.w;
+                const SDL_FRect movie{dest.x+aperture_.x*scale, dest.y+(aperture_.y-r.y)*scale,
+                                      aperture_.w*scale, aperture_.h*scale};
                 check(SDL_RenderTexture(renderer_.get(), texture_.get(), nullptr, &movie), "Could not draw tape");
             }
         } else if (texture_ || background_ || !scene_layers_.empty()) {
@@ -1910,29 +1938,43 @@ private:
             const auto size = !scene_layers_.empty() ? scene_layer_size_ :
                 background_ ? SDL_Point{background_->w, background_->h} :
                 SDL_Point{original_frame_.width, original_frame_.height};
-            render_video({float(story_origin_.x), 40.f + story_origin_.y, float(size.x), float(size.y)});
+            render_video(place({float(story_origin_.x), 40.f + story_origin_.y, float(size.x), float(size.y)}));
         } else if (!story_layers_.empty()) {
+            const auto& base = story_layers_.front().position;
+            const auto frame = place({float(base.x),40.f+base.y,float(base.w),float(base.h)});
+            const float scale = frame.w/base.w;
             for (const auto& layer : story_layers_) {
                 const auto& r = layer.position;
-                const SDL_FRect dest{float(r.x), 40.f + r.y, float(r.w), float(r.h)};
+                const SDL_FRect dest{frame.x+(r.x-base.x)*scale,frame.y+(r.y-base.y)*scale,r.w*scale,r.h*scale};
                 check(SDL_RenderTexture(renderer_.get(), story_texture(layer), nullptr, &dest), "Could not draw case artwork");
             }
-            if (g.directed_acquittal) fill_rect({0, 360, 640, 160}, {0, 0, 0, 255});
+            if (!wide && g.directed_acquittal) fill_rect({0, 360, 640, 160}, {0, 0, 0, 255});
         } else {
             const auto& p = g.data->profile.office;
             const SDL_FRect dest{float(p.x+p.shift), 40.f+p.y, float(office_->art->w), float(office_->art->h)};
-            check(artwork_.draw(office_->art, nullptr, dest), "Could not draw office");
+            check(artwork_.draw(office_->art, nullptr, place(dest)), "Could not draw office");
         }
         const auto phase = [&]() -> std::string {
             if (playing && status_ == "Finish or skip the scene first") return "Finish or skip first";
             if (playing) return playing_ ? "Playing" : "Paused";
             if (!status_.empty()) return status_;
             if (title_) return {};
-            if (office_->document) return document_bar().limit ? "Scroll to read" : office_->detail;
+            if (office_->document) {
+                if (!document_bar().limit) return office_->detail;
+                return wide_.horizontal ? "Scroll" : "Scroll to read";
+            }
             if (g.phase == Phase::office) {
-                if (office_->shelf == OfficeShelf::tapes) return "Tapes";
+                if (office_->shelf == OfficeShelf::tapes) {
+                    if (wide && office_->collection) return "Tapes / " + office_->collections().at(*office_->collection).title;
+                    return "Tapes";
+                }
                 if (office_->shelf == OfficeShelf::documents) return "Documents";
-                return g.active >= 0 && !story_->list ? g.data->witnesses[g.active].name : "Office";
+                if (g.active < 0 || story_->list) return "Office";
+                if (wide) {
+                    for (const auto& w : office_->catalog.witnesses)
+                        if (w.id == 601+g.active) return canvas_.x < 750 ? w.title : "Interview / "+w.title;
+                }
+                return g.data->witnesses[g.active].name;
             }
             if (g.phase == Phase::prediction) return "Predict the verdict";
             if (!g.in_court()) return "Opening statement";
@@ -1940,10 +1982,14 @@ private:
             if (g.phase == Phase::result) return g.directed_acquittal ? "Ruling" : "Verdict";
             return (g.phase == Phase::defense ? "Defense / " : "Prosecution / ") + g.data->witnesses[g.active].name;
         }();
-        const float right = title_ ? 481 : playing ? 546 : 621;
+        const float right = wide ? settings_tab().x-(story_->previewing ? 100 : 15) :
+            title_ ? 481 : playing ? 546 : 621;
         bar_status(phase, right);
-        story_->render({office_->catalog, office_->shelf, office_->collection.value_or(-1),
-                        bool(office_->document), playing, title_, movie_finished() ? std::string_view{} : movie_path_});
+        const story::Display view{office_->catalog,office_->shelf,office_->collection.value_or(-1),
+            bool(office_->document),playing,title_,movie_finished() ? std::string_view{} : movie_path_,
+            office_->document_id,!playing_,question};
+        if (wide) story_->render_wide(view,wide_,find_disc(media_,1)->image);
+        else story_->render(view);
     }
 
 
@@ -2735,7 +2781,10 @@ private:
             static_cast<float>(office_->document->h) - document_view_height());
     }
 
-    DocumentBar document_bar() const { return {story_->game.data->profile.document, *office_}; }
+    DocumentBar document_bar() const
+    {
+        return {story_->game.data->profile.document, *office_, wide_.width ? &wide_.picture : nullptr};
+    }
 
     static bool document_key(SDL_Keycode key)
     {
@@ -3240,6 +3289,10 @@ private:
         if (draft.video_selected) change_mode(draft.values.video);
         else draft.values.video = settings_.video; // Preserve a fallback or one-session override.
         if (!draft.remember) draft.values.gpu.clear();
+        if (draft.values.layout != settings_.layout) {
+            if (story_) story_->reset_focus();
+            fit_default_window(draft.values.layout);
+        }
         settings_ = draft.values;
         save_settings();
     }
@@ -3361,16 +3414,40 @@ private:
         }
     }
 
+    void fit_default_window(cue::Layout layout)
+    {
+        // Preserve manually resized, maximized and fullscreen windows.
+        if (SDL_GetWindowFlags(window_.get()) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_HIDDEN))
+            return;
+        int w, h;
+        if (!SDL_GetWindowSize(window_.get(),&w,&h) || w!=960) return;
+        const bool classic = layout==cue::Layout::classic;
+        if (h == (classic ? 540 : 780)) SDL_SetWindowSize(window_.get(),960,classic ? 780 : 540);
+    }
+
+    SDL_FRect settings_tab() const
+    {
+        if (!story_layout_ || canvas_.x==640) return settings_button;
+        return {float(canvas_.x)-214,0,209,menu_height};
+    }
+
+    SDL_FRect menu_area(int index) const
+    {
+        auto area = menus[index].tab;
+        if (story_layout_ && canvas_.x!=640) area.x += 44;
+        return area;
+    }
+
     SDL_FRect dropdown(int index) const
     {
-        return {menus[index].tab.x, menu_height, menus[index].dropdown_width,
+        return {menu_area(index).x, menu_height, menus[index].dropdown_width,
                 menu_row_height * static_cast<float>(menus[index].items.size()) + 2*menu_padding};
     }
 
     int menu_tab(float x, float y) const
     {
         for (int i = 0; i < int(menus.size()); ++i)
-            if (contains(menus[i].tab, x, y)) return i;
+            if (contains(menu_area(i), x, y)) return i;
         return -1;
     }
 
@@ -3390,7 +3467,7 @@ private:
     void point_menu(float x, float y)
     {
         hovered_tab_ = menu_tab(x, y);
-        if (contains(settings_button, x, y)) hovered_tab_ = int(menus.size());
+        if (contains(settings_tab(), x, y)) hovered_tab_ = int(menus.size());
         if (menu_ < 0) return;
         if (hovered_tab_ >= 0 && hovered_tab_ < int(menus.size())) menu_ = hovered_tab_;
         menu_row_ = menu_item(x, y);
@@ -3436,7 +3513,7 @@ private:
 
     void click(float x, float y)
     {
-        if (contains(settings_button, x, y)) { action(Action::settings); return; }
+        if (contains(settings_tab(), x, y)) { action(Action::settings); return; }
         if (const int tab = menu_tab(x, y); tab >= 0) {
             menu_ = menu_ == tab ? -1 : tab;
             menu_row_ = -1;
@@ -3449,7 +3526,7 @@ private:
             return;
         }
         if (story_visible()) {
-            const SDL_FRect picture = SDL_FRect{0,40,640,480};
+            const SDL_FRect picture = wide_.width ? wide_.picture : SDL_FRect{0,40,640,480};
             const int index = story_->hit(x, y);
             if (index >= 0) story_button(story_->buttons.at(index));
             else if (story_playing() && contains(picture, x, y)) interrupt_story_asset();
@@ -3657,7 +3734,7 @@ private:
 
     void render_fitted(SDL_Texture* texture, const SDL_FRect& bounds)
     {
-        const auto destination = fit(texture->w, texture->h, bounds);
+        const auto destination = story::fit(texture->w, texture->h, bounds);
         check(SDL_RenderTexture(renderer_.get(), texture, nullptr, &destination), "Could not draw the artwork");
     }
 
@@ -3735,7 +3812,7 @@ private:
 
         const SDL_Rect canvas{0, 0, positioned ? scene_layer_size_.x : background_->w,
             positioned ? scene_layer_size_.y : background_->h};
-        const auto scene = fit(canvas.w, canvas.h, bounds);
+        const auto scene = story::fit(canvas.w, canvas.h, bounds);
         const auto scale = scene.w / canvas.w;
         const auto place = [&](const SDL_Rect& area) -> SDL_FRect {
             return {scene.x + area.x * scale, scene.y + area.y * scale, area.w * scale, area.h * scale};
@@ -3772,7 +3849,7 @@ private:
         const SDL_FRect source{0, office_->document_y, static_cast<float>(document.w), visible};
         if (story_) {
             const auto bar = document_bar();
-            const SDL_FRect dest{float(bar.layout.center_x - document.w / 2),
+            const SDL_FRect dest = wide_.width ? wide_.picture : SDL_FRect{float(bar.layout.center_x - document.w / 2),
                 40.f + bar.layout.center_y - int(visible) / 2, source.w, visible};
             check(artwork_.draw(office_->document, &source, dest), "Could not draw the document");
             if (!bar.steps) return;
@@ -3781,7 +3858,8 @@ private:
                     (id == 121 && office_->scroll_press && !office_->scroll_press->steps);
                 story_->draw(hot ? id + 1 : id, area.x, area.y);
             };
-            story_->draw(120, bar.track.x, bar.track.y);
+            if (wide_.width) story_->draw(120, bar.track);
+            else story_->draw(120, bar.track.x, bar.track.y);
             control(123, bar.up);
             control(125, bar.down);
             control(121, bar.thumb);
@@ -3899,7 +3977,8 @@ private:
     void bar_status(std::string label, float right)
     {
         if (label.empty()) return;
-        const float limit = right-settings_button.x-settings_button.w-6;
+        const float limit = wide_.width ? right-(wide_.side ? 875 : 399) :
+            right-settings_button.x-settings_button.w-6;
         if (limit < bar_width("...")) return;
         if (bar_width(label) > limit) {
             while (!label.empty() && bar_width(label)+bar_width("...") > limit) label.pop_back();
@@ -3907,6 +3986,7 @@ private:
         }
         const float x = right - bar_width(label);
         bar_text(x, 13, label, bar_gold);
+        if (wide_.width && x < 418) return;
         if (label == "Office" || label == "Documents") {
             // Small file folder on the same pixel grid as the disc text.
             fill_rect({x-27, 13, 8, 4}, bar_amber);
@@ -3923,7 +4003,7 @@ private:
 
     void render_menu_bar()
     {
-        fill_rect({0,0,story_layout_ ? 640.f : canvas_width,menu_height},bar_black);
+        fill_rect({0,0,float(canvas_.x),menu_height},bar_black);
         const auto heading = [&](SDL_FRect tab, std::string_view title, bool active, bool hot) {
             const auto ink = active ? bar_gold : hot ? bar_white : bar_amber;
             fill_rect({tab.x+14, 6, 14, 28}, active ? bar_red : bar_blue);
@@ -3940,7 +4020,7 @@ private:
             return ink;
         };
         for (int i = 0; i < int(menus.size()); ++i) {
-            const auto tab = menus[i].tab;
+            const auto tab = menu_area(i);
             const bool active = menu_ == i;
             const auto ink = heading(tab, menus[i].title, active, menu_ < 0 && hovered_tab_ == i);
             const float x = tab.x+tab.w-17, base = active ? 23.f : 18.f, tip = active ? 18.f : 23.f;
@@ -3950,7 +4030,16 @@ private:
         }
         // Settings opens directly, so it has no drop-down arrow.
         const bool hot = hovered_tab_ == int(menus.size());
-        heading(settings_button,"Settings",false,hot);
+        const auto tab = settings_tab();
+        if (story_layout_ && canvas_.x!=640) {
+            story_->symbol(story::Symbol::degree,{11,7,26,26});
+            fill_rect({45,8,1,23},bar_rule);
+            fill_rect({0,39,float(canvas_.x),1},{166,112,47,255});
+            fill_rect({tab.x-3,9,1,22},bar_rule);
+            story_->symbol(story::Symbol::gear,{tab.x+9,10,19,19});
+            story_->menu_heading(tab.x+34,"Settings",hot ? bar_white : bar_amber);
+            bar_text(tab.x+175,13,"F10",bar_gold);
+        } else heading(tab,"Settings",false,hot);
         if (!story_layout_ && !media_.empty())
             bar_status(media_.size() == 2 ? "Discs 1 & 2" : media_.front()->image.volume_label(), 781);
     }
@@ -3983,12 +4072,23 @@ private:
 
     void render()
     {
-        if (story_visible() != story_layout_) {
-            story_layout_ = story_visible();
-            check(SDL_SetRenderLogicalPresentation(renderer_.get(), story_layout_ ? 640 : 800, 520,
-                SDL_LOGICAL_PRESENTATION_LETTERBOX), "Could not resize case canvas");
+        story_layout_ = story_visible();
+        SDL_Point target{800,520};
+        if (story_layout_) {
+            int w, h;
+            check(SDL_GetRenderOutputSize(renderer_.get(),&w,&h),"Could not measure the playback window");
+            target = story::canvas_size(settings_.layout,w,h);
         }
-        color({15, 20, 27, 255});
+        if (canvas_.x!=target.x || canvas_.y!=target.y) {
+            check(SDL_SetRenderLogicalPresentation(renderer_.get(),target.x,target.y,
+                SDL_LOGICAL_PRESENTATION_LETTERBOX), "Could not resize case canvas");
+            canvas_ = target;
+            if (story_) story_->mouse = {-1,-1};
+            if (office_) office_->scroll_press.reset();
+            hovered_tab_ = -1;
+        }
+        wide_ = {};
+        color(story_layout_ ? bar_black : SDL_Color{15,20,27,255});
         check(SDL_RenderClear(renderer_.get()), "Could not clear the playback canvas");
         render_menu_bar();
 
@@ -4119,6 +4219,8 @@ private:
     bool raw_ = false;
     bool snapshot_mode_ = false;
     bool title_ = false, story_layout_ = false;
+    SDL_Point canvas_{800,520};
+    story::WideLayout wide_{};
     Uint64 title_deadline_ = 0;
     SDL_Point story_origin_{0, 4};
     std::optional<story::Screen> story_;

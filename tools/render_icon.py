@@ -41,6 +41,19 @@ def settings_font(output: Path) -> None:
 def build(source: Path, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     settings_font(output)
+    # Embed the case file artwork in the player just like the window icon.
+    # This keeps the SDL 3.2 build independent of an external PNG loader.
+    with Image.open(source.with_name("case-bridge.png")) as bridge:
+        pixels = bridge.convert("RGB").resize((640, 320), Image.Resampling.LANCZOS).tobytes()
+    with (output / "case_bridge.inc").open("w", encoding="ascii") as file:
+        for i in range(0, len(pixels), 48):
+            file.write(",".join(map(str, pixels[i:i+48])) + ",\n")
+    buttons = svg_to_bytes(svg_path=str(source.with_name("case-tools.svg")),
+                           width=576, height=72, skip_system_fonts=True)
+    pixels = Image.open(io.BytesIO(buttons)).convert("RGBA").tobytes()
+    with (output / "case_tools.inc").open("w", encoding="ascii") as file:
+        for i in range(0, len(pixels), 48):
+            file.write(",".join(map(str, pixels[i:i+48])) + ",\n")
     sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
     directory = bytearray(struct.pack("<HHH", 0, 1, len(sizes)))
     data = bytearray()

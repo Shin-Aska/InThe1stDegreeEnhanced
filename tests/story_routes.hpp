@@ -3,8 +3,41 @@
 
 #include "disc_case.hpp"
 
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+
 namespace routes {
 using story::Id;
+
+struct ReplyRoute {
+    Id answer;
+    std::vector<Id> commands;
+};
+
+inline std::vector<ReplyRoute> read_replies(const std::filesystem::path& path)
+{
+    std::ifstream input(path);
+    if (!input) throw std::runtime_error("Could not open the reply routes");
+    std::vector<ReplyRoute> routes;
+    std::set<Id> seen;
+    std::string line;
+    while (std::getline(input, line)) {
+        if (line.empty() || line.front() == '#') continue;
+        std::istringstream row(line);
+        auto& route = routes.emplace_back();
+        if (!(row >> route.answer) || !seen.insert(route.answer).second)
+            throw std::runtime_error("Invalid or duplicate reply test");
+        Id command;
+        while (row >> command) route.commands.push_back(command);
+        if (!row.eof() || route.commands.empty() || route.commands.back() < 2000)
+            throw std::runtime_error("Invalid route for reply " + std::to_string(route.answer));
+    }
+    if (input.bad() || routes.empty()) throw std::runtime_error("Could not read the reply routes");
+    return routes;
+}
+
 inline constexpr Id ruby_office[]{100, 2003, 2004, 2015, 2019, 2027, 2060, 2066, 2078, 2081, 2084, 2096};
 inline constexpr Id yvonne_office[]{101, 2587, 2589, 2595, 2600, 2603, 2554, 2556, 2560, 2563};
 inline constexpr Id simon_office[]{102, 3001, 3003, 3073, 3097, 3083, 3085, 3040, 3042, 3045, 3048, 3059, 3061};

@@ -47,6 +47,7 @@ __pycache__/
 *.in1d
 *.bmp
 *.png
+!packaging/case-bridge.png
 *.ico
 *.dmp
 *.disasm

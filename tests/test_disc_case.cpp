@@ -2,10 +2,8 @@
 #include "story_routes.hpp"
 
 #include <algorithm>
-#include <fstream>
 #include <iostream>
 #include <random>
-#include <sstream>
 #include <stdexcept>
 
 namespace {
@@ -365,25 +363,18 @@ void verify(const std::shared_ptr<Data>& d)
 // history alone reconstructs it, without injecting witness values or flags.
 void replay_replies(const std::shared_ptr<Data>& data, const char* path, std::set<Id> expected)
 {
-    std::ifstream input(path);
-    expect(bool(input), "Could not open the reply routes");
-    std::string line;
     std::set<Id> seen, questions;
-    while (std::getline(input, line)) {
-        if (line.empty() || line.front() == '#') continue;
-        std::istringstream row(line);
-        Id answer, command;
-        expect(bool(row >> answer) && seen.insert(answer).second, "Invalid or duplicate reply test");
+    for (const auto& [answer, commands] : read_replies(path)) {
+        seen.insert(answer);
         Game g(data);
-        while (row >> command) {
+        for (auto command : commands) {
             const auto reel = g.choose(command);
             if (command < 2000) continue;
             questions.insert(command);
             expect(!reel.empty() && reel.front().asset == data->replies.at(g.last_reply).asset,
                    "Incorrect scene for question " + std::to_string(command));
         }
-        expect(row.eof() && !g.commands.empty() && g.commands.back() >= 2000 && g.last_reply == answer,
-               "Wrong final reply on route " + std::to_string(answer));
+        expect(g.last_reply == answer, "Wrong final reply on route " + std::to_string(answer));
         Game copy(data);
         copy.replay(g.commands, false);
         expect(copy.last_reply == answer && copy.phase == g.phase && copy.score == g.score &&

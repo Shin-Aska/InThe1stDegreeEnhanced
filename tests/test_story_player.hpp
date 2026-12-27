@@ -163,9 +163,38 @@ struct StoryDriver {
                 player.prepared_frame_.rgba.empty(), "Large stall kept an outdated picture");
     }
 
+    static void check_wide_geometry()
+    {
+        // Cover every logical width, including both sides of each Adaptive breakpoint.
+        for (int width=675; width<=1290; ++width) {
+            story::WideLayout layout;
+            layout.arrange(width,640,320,false);
+            const auto file = layout.file;
+            const float available = layout.horizontal ? layout.width : file.x;
+            const auto scene = [&](float w, float h, bool full_height, bool document = false) {
+                layout.arrange(width,w,h,full_height,document);
+                if (!SDL_RectsEqualFloat(&file,&layout.file))
+                    throw std::runtime_error("Scene moved navigation at canvas width "+std::to_string(width));
+                const auto& p = layout.picture;
+                const float page_width = p.w + (document ? 20 : 0);
+                if (p.x<-.01f || std::abs(2*p.x+page_width-available)>.01f ||
+                    std::abs(p.w/p.h-w/h)>.001f || p.y<layout.top-.01f ||
+                    p.y+p.h>(layout.horizontal ? file.y : layout.bottom)+.01f)
+                    throw std::runtime_error("Scene was stretched or incorrectly centered");
+            };
+            scene(456,196,true);       // Title
+            scene(640,480,true);       // Travel
+            scene(632,320,false);      // Tape
+            scene(648,320,false);      // Courtroom
+            scene(618,472,true,true);  // Report with scrollbar
+            scene(640,320,false);      // Return to the interview
+        }
+    }
+
     static void check_view_settings(const fs::path& directory)
     {
         using enum cue::VideoMode;
+        check_wide_geometry();
         const storage::SaveStage scratch(directory / "view-test");
         const auto file = scratch.directory / "save";
         {
@@ -882,6 +911,16 @@ struct StoryDriver {
         require(!player.story_playing(), "Scene timed out");
     }
 
+    static Id visible_topic(const story::Game& game, Id question)
+    {
+        // A follow-up can appear under a different topic from its QUES record.
+        for (const auto topic : game.data->witnesses.at(game.active).topics) {
+            const auto choices = game.choices(topic);
+            if (std::ranges::find(choices, question) != choices.end()) return topic;
+        }
+        throw std::runtime_error("Question unavailable " + std::to_string(question));
+    }
+
     void choose(Id c, bool decode = false)
     {
         auto& screen = *player.story_;
@@ -897,7 +936,7 @@ struct StoryDriver {
             }
         } else {
             if (c >= 2000) {
-                const auto t = screen.game.data->questions.at(c).topic;
+                const auto t = visible_topic(screen.game, c);
                 if (screen.topic != t) click(A::topic, t);
                 if (c == 2003 || c == 2104 || c == 4028) inspect("question-" + std::to_string(c));
             }
@@ -913,6 +952,73 @@ struct StoryDriver {
     void route(std::span<const Id> commands)
     {
         for (Id id : commands) choose(id, id == 2104 || id == 4028 || id == 4044);
+    }
+
+    // Load each decision as the save reader would, then ask its last question
+    // through SDL. This includes alternate replies to the same question.
+    void check_replies(const fs::path& path, bool ultrawide)
+    {
+        if (ultrawide) {
+            player.settings_.layout = cue::Layout::adaptive;
+            check(SDL_SetWindowSize(player.window_.get(),1280,540) && SDL_SyncWindow(player.window_.get()),
+                  "Could not set the ultrawide reply test size");
+            SDL_PumpEvents();
+        }
+        player.new_case();
+        if (review_art) start_art_review();
+        const auto routes = routes::read_replies(path);
+        std::set<Id> questions;
+        std::size_t cutaways = 0;
+        auto& screen = *player.story_;
+        const auto data = screen.game.data;
+        const auto audit = [&](const std::string& name) {
+            player.render();
+            if (review_art) compare_art(name, capture);
+        };
+        for (const auto& [answer, commands] : routes) {
+            const auto id = std::to_string(answer);
+            const auto question = commands.back();
+            questions.insert(question);
+            const auto prior = std::span{commands}.first(commands.size()-1);
+            screen.game = story::Game(data);
+            screen.game.replay(prior, false);
+            screen.topic = 0;
+            screen.list = false;
+            screen.reset_focus();
+            player.title_ = false;
+            player.restore_story_art();
+            click(A::topic, visible_topic(screen.game, question));
+            audit("question-" + id);
+            if (player.settings_.layout==cue::Layout::adaptive)
+                require(player.wide_.side,"Reply did not use the ultrawide case file");
+            // Both the label and the speaker icon must be selectable.
+            click(A::preview, question);
+            require(screen.previewing == question, "Wrong preview before reply " + id);
+            key(SDLK_S);
+            require(!player.story_playing() && !screen.heard.contains(question),
+                    "Interrupted preview consumed question before reply " + id);
+            click(A::choose, question);
+            require(player.story_playing() && screen.next && screen.next->last_reply == answer,
+                    "Wrong pending reply " + id);
+            if (const auto at = player.scene_sequence_->cutaway_at) {
+                player.set_playing(false);
+                player.paused_at_ = *at;
+                player.playback();
+                require(player.story_playing() && !player.scene_sequence_->cutaway_at &&
+                        !player.story_layers_.empty() && screen.game.commands.size() == prior.size(),
+                        "Cutaway lost the pending reply " + id);
+                audit("cutaway-" + id);
+                ++cutaways;
+            }
+            key(SDLK_S);
+            require(!player.story_playing() && !screen.next && screen.game.commands == commands &&
+                    screen.game.last_reply == answer, "Skipping changed reply " + id);
+            audit("skipped-" + id);
+        }
+        require(questions.size() == data->questions.size() && cutaways == routes.size(),
+                "Incomplete question or cutaway coverage");
+        std::cout << routes.size() << " replies, " << questions.size() << " final questions, "
+                  << cutaways << " prompt cutaways\n";
     }
 
     void checkpoint()
@@ -1157,6 +1263,158 @@ struct StoryDriver {
         require(player.menu_ == -1 && player.hovered_tab_ == -1 && player.menu_row_ == -1,
                 "Menu stayed active after losing focus");
         player.render(); // Rebuild office hit boxes after cancelling the trial prompt.
+    }
+
+    void check_layouts()
+    {
+        using cue::Layout;
+        player.new_case();
+        player.render();
+        require(player.canvas_.x==640 && !player.wide_.width, "Missing settings changed the original layout");
+        const auto change = [&](SDL_Keycode direction, bool cancel = false) {
+            restoration_keys({SDLK_TAB,SDLK_TAB,SDLK_TAB,direction,cancel ? SDLK_ESCAPE : SDLK_RETURN});
+            key(SDLK_F10);
+            player.render();
+        };
+        const auto resize = [&](int width, int height) {
+            require(SDL_SetWindowSize(player.window_.get(),width,height) && SDL_SyncWindow(player.window_.get()),
+                    "Could not resize the layout test window");
+            SDL_PumpEvents();
+            player.render();
+        };
+        const auto controls = [&]() {
+            player.render();
+            const auto& screen = *player.story_;
+            for (int i=0; i<int(screen.buttons.size()); ++i) {
+                const auto& b = screen.buttons[i].area;
+                require(b.x>=0 && b.y>=0 && b.w>0 && b.h>0 && b.x+b.w<=player.canvas_.x+.1f &&
+                        b.y+b.h<=player.canvas_.y+.1f, "Control falls outside the case canvas");
+                for (float f : {.02f,.5f,.98f})
+                    require(screen.hit(b.x+f*b.w,b.y+f*b.h)==i, "Control is covered by another action");
+            }
+        };
+        resize(2560,1080);
+        change(SDLK_RIGHT,true);
+        require(player.settings_.layout==Layout::classic, "Cancel applied a new layout");
+        change(SDLK_RIGHT);
+        SDL_FRect bounds{};
+        require(SDL_GetRenderLogicalPresentationRect(player.renderer_.get(),&bounds) &&
+                std::abs(bounds.x-320)<1 && std::abs(bounds.w-1920)<1 && player.canvas_.x==960 &&
+                cue::ViewSettings::load(player.settings_file_).layout==Layout::widescreen,
+                "16:9 interface was not centered on an ultrawide display");
+        const auto fixed = player.wide_.file;
+        click(A::choose,story::visit);
+        require(player.story_playing(),"Travel movie did not start");
+        key(SDLK_SPACE);
+        controls();
+        require(fixed.w==192 && SDL_RectsEqualFloat(&fixed,&player.wide_.file) && !player.wide_.controls.h,
+                "Travel moved the widescreen sidebar or reserved a redundant control strip");
+        const auto time = player.playhead();
+        change(SDLK_RIGHT);
+        require(!player.playing_ && player.playhead()==time && player.canvas_.x==1280 &&
+                cue::ViewSettings::load(player.settings_file_).layout==Layout::adaptive &&
+                player.video_filter_.mode()==cue::VideoMode::original, "Layout change moved a paused frame or changed its filter");
+        require(std::abs(player.wide_.picture.w/player.wide_.picture.h-4.f/3)<.001f, "Travel movie was stretched");
+        controls();
+        const auto ultrawide = player.wide_.file;
+        resize(800,600);
+        controls();
+        const auto compact = player.wide_.file;
+        click(A::play_pause);
+        require(player.playing_,"Could not resume a travel movie");
+        key(SDLK_S);
+        click(A::topic,2001);
+        for (auto size : {SDL_Point{800,600}, {1280,720}, {1280,800}, {1680,720}, {2560,1080}, {2560,720}}) {
+            resize(size.x,size.y);
+            controls();
+            const auto& layout = player.wide_;
+            require(std::abs(layout.picture.w/layout.picture.h-2)<.001f && player.story_->topic==2001,
+                    "Resize changed the interview composition or topic");
+            if (size.x==800) require(layout.horizontal && SDL_RectsEqualFloat(&compact,&layout.file),
+                                     "Compact navigation moved between travel and the interview");
+            if (size.x==2560 && size.y==1080) require(SDL_RectsEqualFloat(&ultrawide,&layout.file),
+                                                     "Adaptive sidebar moved between travel and the interview");
+            if (size.x==2560) require(layout.side && layout.width<=1290, "Ultrawide case file out of reach");
+        }
+        click(A::preview,2003);
+        require(player.story_->previewing==2003, "Speaker did not preview its question");
+        controls();
+        const auto preview = player.wide_.picture;
+        click(A::choose,2003);
+        controls();
+        require(player.story_playing() && SDL_RectsEqualFloat(&preview,&player.wide_.picture) &&
+                player.scene_sequence_->cues.at(player.scene_sequence_->current).question==2003,
+                "Asking a previewed question lost the caption or shifted the witness");
+        for (auto size : {SDL_Point{800,600}, {1000,720}, {1280,720}, {2560,1080}}) {
+            resize(size.x,size.y);
+            controls();
+            const auto& layout = player.wide_;
+            const auto& buttons = player.story_->buttons;
+            require(buttons.size()==3 && layout.controls.h>0, "Missing question space or duplicate playback controls");
+            for (auto action : {A::play_pause,A::restart,A::skip}) {
+                const auto button = std::ranges::find(buttons,action,&story::Button::action);
+                SDL_FRect inside{};
+                require(button!=buttons.end() && SDL_GetRectIntersectionFloat(&button->area,&layout.file,&inside) &&
+                        SDL_RectsEqualFloat(&inside,&button->area),
+                        "Playback command is outside the navigation area");
+            }
+        }
+        click(A::restart);
+        click(A::play_pause);
+        require(!player.playing_,"Pause failed after a restart");
+        click(A::play_pause);
+        require(player.playing_,"Resume failed after a restart");
+        click(A::skip);
+        require(player.story_->game.commands.back()==2003, "Question text missed its action");
+        click(A::witnesses);
+        if (player.story_playing()) key(SDLK_S);
+        click(A::tapes);
+        click(A::collection,0);
+        controls();
+        resize(1280,720);
+        click(A::collection,1);
+        require(player.office_->collection==1 && !player.active_tape(), "Tape collection changed into playback");
+        controls();
+        require(SDL_RectsEqualFloat(&fixed,&player.wide_.file), "Tape case file differs from fixed 16:9");
+        click(A::documents);
+        click(A::document,7);
+        controls();
+        require(SDL_RectsEqualFloat(&fixed,&player.wide_.file), "Report changed the sidebar width");
+        resize(800,600);
+        controls();
+        require(SDL_RectsEqualFloat(&compact,&player.wide_.file), "Report moved compact navigation");
+        click(A::document,8);
+        require(player.office_->document_id==358, "Compact report list did not switch pages");
+        click(A::document,7);
+        resize(1280,720);
+        const auto bar = player.document_bar();
+        require(bar.track.x+bar.track.w<=fixed.x, "Scroll track overlaps navigation");
+        pointer(SDL_EVENT_MOUSE_BUTTON_DOWN,bar.thumb.x+5,bar.thumb.y+3);
+        pointer(SDL_EVENT_MOUSE_MOTION,bar.thumb.x+5,bar.down.y);
+        pointer(SDL_EVENT_MOUSE_BUTTON_UP,bar.thumb.x+5,bar.down.y);
+        require(player.office_->document_y==bar.limit,"Scrolled report did not reach the bottom");
+        change(SDLK_RIGHT);
+        require(player.canvas_.x==640 && player.office_->document_y==bar.limit, "Switching back to Classic lost report position");
+        change(SDLK_LEFT);
+        click(A::document,8);
+        require(player.office_->document_id==358 && !player.office_->document_y, "Report list did not switch pages");
+        click(A::documents);
+        click(A::trial);
+        controls();
+        click(A::cancel);
+        resize(1280,720);
+        route(routes::no_promises);
+        controls();
+        choose(story::call);
+        controls();
+        require(SDL_RectsEqualFloat(&fixed,&player.wide_.file), "Courtroom changed the sidebar width");
+        require(player.story_->game.active==0, "Widescreen trial did not call Ruby");
+        key(SDLK_M);
+        player.render();
+        require(player.canvas_.x==800 && !player.wide_.width, "Movie browser inherited the case coordinates");
+        key(SDLK_F2);
+        player.render();
+        require(player.canvas_.x==960 && player.wide_.width, "Returning to the case lost its layout");
     }
 
     void check_street_scene()
@@ -1608,6 +1866,17 @@ int main(int argc, char** argv) try {
     launch.hidden = enabled("--review-art");
     const storage::SaveStage prefs(output / "story-settings");
     Player player(launch, prefs.directory / "save");
+    if (argc == 5 && enabled("--test-layouts")) {
+        player.open_discs(std::array{fs::path(argv[1]),fs::path(argv[4])},OpenMode::preview);
+        StoryDriver{player,output,false}.check_layouts();
+        return 0;
+    }
+    if (argc >= 4 && std::string_view(argv[3]) == "--test-replies") {
+        if (argc < 6) throw std::runtime_error("--test-replies requires Disc 2 and the reply routes file");
+        player.open_discs(std::array{fs::path(argv[1]), fs::path(argv[4])}, OpenMode::preview);
+        StoryDriver{player, output, enabled("--capture"), launch.hidden}.check_replies(argv[5],enabled("--ultrawide"));
+        return 0;
+    }
     player.open_discs(std::array{fs::path(argv[1])});
     StoryDriver{player, output, enabled("--capture"), launch.hidden}.play();
     return 0;
